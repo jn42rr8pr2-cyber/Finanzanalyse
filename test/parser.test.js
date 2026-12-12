@@ -188,3 +188,15 @@ test('Online-Kurse: EODHD (Frankfurt bevorzugt), Bitcoin über Kraken, Einpflege
   assert.deepStrictEqual(K.kursAuftraege(b, '2026-12-12').map((a) => a.von), ['2026-12-04']);
   assert.deepStrictEqual(K.kursAuftraege(b, '2026-12-11'), []); // heute schon abgerufen
 });
+
+test('Kinder: ISIN-Zuordnung nimmt Wertpapiere aus dem Depot, auch bei anderem Ordnernamen', () => {
+  const b = K.neuerBestand();
+  b.kinder = [{ name: 'A', ordner: 'TR', isin: 'IE00B4L5Y983' }, { name: 'B', ordner: '', isin: 'IE00B6R52259' }];
+  b.trades.push(
+    { ordner: 'Trade Republic', isin: 'IE00B4L5Y983', datum: '2026-01-02', typ: 'kauf', stueck: 0.1, kurs: 100, betrag: -10, sparplan: true },
+    { ordner: 'Trade Republic', isin: 'IE00B6R52259', datum: '2026-01-02', typ: 'kauf', stueck: 0.1, kurs: 100, betrag: -10, sparplan: true },
+    { ordner: 'Trade Republic', isin: 'FR0010755611', datum: '2026-01-02', typ: 'kauf', stueck: 1, kurs: 30, betrag: -30 });
+  const R = K.berechne(b, '2026-02-01');
+  assert.deepStrictEqual(R.kinder.map((k) => k.eingezahlt), [10, 10]);
+  assert.deepStrictEqual(R.depotTrades.map((t) => t.isin), ['FR0010755611']);
+});

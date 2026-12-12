@@ -584,8 +584,17 @@
     const kl = kurse(bestand);
     const reihe = kursreihe(bestand);
     const konto = (o) => bestand.konten.find((k) => k.ordner === o) || { typ: 'depot', name: o, gruppe: o };
-    const depotTrades = trades.filter((t) => konto(t.ordner).typ === 'depot');
-    const kinderTrades = trades.filter((t) => konto(t.ordner).typ === 'kinder');
+    // Kinder: Zuordnung über die ISIN (in jedem Ordner, außer ein anderer vorhandener Ordner ist ausdrücklich genannt),
+    // ohne ISIN über den Ordner. Zugeordnete Wertpapiere zählen nicht mehr zu den Depots.
+    const ordnerDa = new Set(trades.map((t) => t.ordner));
+    const kindVon = (t) => {
+      let i = bestand.kinder.findIndex((k) => k.isin && t.isin === k.isin && (!k.ordner || k.ordner === t.ordner || !ordnerDa.has(k.ordner)));
+      if (i < 0) i = bestand.kinder.findIndex((k) => !k.isin && k.ordner && k.ordner === t.ordner);
+      return i;
+    };
+    const kindIdx = new Map(trades.map((t) => [t, kindVon(t)]));
+    const kinderTrades = trades.filter((t) => kindIdx.get(t) >= 0 || konto(t.ordner).typ === 'kinder');
+    const depotTrades = trades.filter((t) => konto(t.ordner).typ === 'depot' && !(kindIdx.get(t) >= 0));
     const fk = fifo(depotTrades, { kursliste: kl, reihe, heute, einstandManuell: bestand.manuell.einstand });
     const depots = {};
     for (const p of fk.positionen) { const g = konto(p.ordner).gruppe || p.ordner; (depots[g] = depots[g] || []).push(p); }
@@ -597,17 +606,19 @@
     const wertpapiere = Object.entries(wp).map(([isin, ps]) => ({ isin, name: ps.sort((a, b) => b.name.length - a.name.length)[0].name, ...summiere(ps, heute), stueck: ps.reduce((s, p) => s + p.stueck, 0), kurs: ps[0].kurs, kursDatum: ps[0].kursDatum, kursQuelle: ps[0].kursQuelle, hebel: bestand.hebel.includes(isin), depots: ps.map((p) => konto(p.ordner).name) })).sort((a, b) => b.wert - a.wert);
     // Kinder
     const fKinder = fifo(kinderTrades, { kursliste: kl, reihe, heute });
-    const kinder = bestand.kinder.map((k) => {
-      const ps = fKinder.positionen.filter((p) => p.ordner === k.ordner && (!k.isin || p.isin === k.isin));
+    const lk = luecken(bestand);
+    const kinder = bestand.kinder.map((k, idx) => {
+      const ts = kinderTrades.filter((t) => kindIdx.get(t) === idx);
+      const ps = fifo(ts, { kursliste: kl, reihe, heute }).positionen;
       const s = summiere(ps, heute);
-      const ts = kinderTrades.filter((t) => t.ordner === k.ordner && (!k.isin || t.isin === k.isin));
       const kaeufe = ts.filter((t) => t.typ === 'kauf');
       const besonders = [];
+      if (!ts.length) besonders.push(k.isin ? `Keine Buchungen mit ISIN ${k.isin} gefunden.` : `Keine Buchungen im Ordner „${k.ordner}“ gefunden.`);
       for (const t of kaeufe) if (!t.sparplan) besonders.push(`Einzelkauf am ${t.datum}: ${(-t.betrag).toFixed(2).replace('.', ',')} €`);
+      const orte = new Set(ts.map((t) => t.ordner + '|' + t.isin));
+      for (const l of lk) if (l.art === 'Kauf/Rate fehlt' && orte.has(l.ordner + '|' + l.isin)) besonders.push('Nicht ausgeführte Rate: ' + l.text.split(' im ')[1]);
       return { ...k, ...s, positionen: ps, seit: kaeufe.length ? kaeufe.map((t) => t.datum).sort()[0] : null, raten: kaeufe.filter((t) => t.sparplan).length, anteile: ps.reduce((x, p) => x + p.stueck, 0), kurs: ps[0] ? ps[0].kurs : null, kursDatum: ps[0] ? ps[0].kursDatum : null, eingezahlt: s.nettoInvestiert, trades: ts, besonders, name2: ps[0] ? ps[0].name : '' };
     });
-    const lk = luecken(bestand);
-    for (const k of kinder) for (const l of lk) if (l.ordner === k.ordner && (!k.isin || l.isin === k.isin) && l.art === 'Kauf/Rate fehlt') k.besonders.push('Nicht ausgeführte Rate: ' + l.text.split(' im ')[1]);
     const kat = kategorisiere(bestand);
     return {
       heute, kurse: kl, reihe, trades, depotTrades, kinderTrades,
