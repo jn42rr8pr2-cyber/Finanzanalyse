@@ -59,6 +59,18 @@ handle('sicherung-laden', async (titel) => {
   return JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8'));
 });
 
+// ---------- Kurse online (eigene Sitzung, nur Kursquellen erlaubt) ----------
+const { holeKurse } = require('./src/kurse-online');
+const ERLAUBT = /^https:\/\/([\w-]+\.)*(deutsche-boerse\.com|boerse-frankfurt\.de|kraken\.com)\//i;
+handle('kurse-online', async (auftraege, bis) => {
+  const ses = session.fromPartition('kurse');
+  const fetchFn = (url, opt) => {
+    if (!ERLAUBT.test(url)) throw new Error('Adresse nicht erlaubt: ' + url);
+    return ses.fetch(url, opt);
+  };
+  return holeKurse(fetchFn, auftraege, bis, (i, n, isin) => win && win.webContents.send('fortschritt', { text: `Kurse ${i}/${n}: ${isin}` }));
+});
+
 // ---------- Import aus dem Finanzen-Ordner ----------
 const { analysiereCsv } = require('./src/parser');
 

@@ -102,7 +102,10 @@
       trades: [],       // Wertpapierbuchungen
       bestaende: [],    // Positionen aus Depotauszügen
       karten: [],       // Kreditkartenabrechnungen (Kopf)
-      kurse: {},        // isin -> {kurs, datum, quelle}
+      kurse: {},        // isin -> {kurs, datum, quelle} (von Hand)
+      online: {},       // isin -> {quelle, mic, punkte:[[datum, kurs]], stand}
+      kurseOnline: null, // {stand, fehler}
+      einst: { online: true },
       manuell: { kategorie: {}, einstand: {} }, // Buchungs-ID -> Kategorie; Trade-ID -> Einstand
       bekannt: {},      // pfad -> {mtime, size, hash}
       protokoll: [],
@@ -260,6 +263,7 @@
     };
     for (const t of bestand.trades) if ((t.typ === 'kauf' || t.typ === 'verkauf') && t.kurs && t.stueckGenau !== false) setze(t.isin, t.kurs, t.datum, 'Abrechnung');
     for (const p of bestand.bestaende) if (p.kurs) setze(p.isin, p.kurs, p.datum, 'Depotauszug');
+    for (const [isin, v] of Object.entries(bestand.online || {})) { const p = v.punkte && v.punkte[v.punkte.length - 1]; if (p) setze(isin, p[1], p[0], v.quelle || 'online'); }
     for (const [isin, v] of Object.entries(bestand.kurse || {})) setze(isin, v.kurs, v.datum, v.quelle || 'manuell');
     return k;
   }
@@ -269,9 +273,36 @@
     const add = (isin, d, kurs) => { if (isin && d && kurs) (r[isin] = r[isin] || []).push([d, kurs]); };
     for (const t of bestand.trades) if ((t.typ === 'kauf' || t.typ === 'verkauf') && t.kurs && t.stueckGenau !== false) add(t.isin, t.datum, t.kurs);
     for (const p of bestand.bestaende) add(p.isin, p.datum, p.kurs);
+    for (const [isin, v] of Object.entries(bestand.online || {})) for (const [d, kurs] of v.punkte || []) add(isin, d, kurs);
     for (const [isin, v] of Object.entries(bestand.kurse || {})) add(isin, v.datum, v.kurs);
     for (const isin of Object.keys(r)) r[isin].sort((a, b) => a[0].localeCompare(b[0]));
     return r;
+  }
+  // Welche Kurse online geholt werden: jede ISIN ab erstem Kauf (bzw. ab letztem bekannten Online-Kurs)
+  function kursAuftraege(bestand, heute = heuteIso()) {
+    const erst = {};
+    for (const t of bestand.trades) if (t.isin && t.datum && (!erst[t.isin] || t.datum < erst[t.isin])) erst[t.isin] = t.datum;
+    for (const p of bestand.bestaende) if (p.isin && p.datum && !erst[p.isin]) erst[p.isin] = p.datum;
+    const out = [];
+    for (const [isin, d] of Object.entries(erst)) {
+      if (isin !== 'BTC' && !/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(isin)) continue;
+      const o = (bestand.online || {})[isin];
+      const letzt = o && o.punkte && o.punkte.length ? o.punkte[o.punkte.length - 1][0] : null;
+      let von = letzt ? new Date(Date.parse(letzt) - 7 * TAG).toISOString().slice(0, 10) : d;
+      if (letzt && letzt >= heute) continue;
+      out.push({ isin, von });
+    }
+    return out;
+  }
+  // Online-Ergebnis einpflegen (Reihen zusammenführen)
+  function uebernehmeKurse(bestand, erg, jetzt = new Date().toISOString()) {
+    bestand.online = bestand.online || {};
+    for (const [isin, v] of Object.entries(erg.kurse || {})) {
+      const alt = bestand.online[isin] || { punkte: [] };
+      const m = new Map(alt.punkte); for (const [d, k] of v.punkte) m.set(d, k);
+      bestand.online[isin] = { quelle: v.quelle, mic: v.mic, punkte: [...m.entries()].sort((a, b) => a[0].localeCompare(b[0])), stand: jetzt };
+    }
+    bestand.kurseOnline = { stand: jetzt, fehler: erg.fehler || {} };
   }
   const kursAm = (reihe, isin, datum) => { const l = reihe[isin] || []; let k = null; for (const [d, v] of l) { if (d <= datum) k = v; else break; } return k ?? (l[0] ? l[0][1] : null); };
 
@@ -585,11 +616,11 @@
       kinder, kinderVerkaeufe: fKinder.verkaeufe,
       abgleich: abgleich(trades, bestand.bestaende),
       luecken: lk,
-      hinweise: [...fk.hinweise, ...fKinder.hinweise, ...ang.hinweise],
+      hinweise: [...fk.hinweise, ...fKinder.hinweise, ...ang.hinweise, ...Object.entries((bestand.kurseOnline && bestand.kurseOnline.fehler) || {}).map(([isin, f]) => `Kein Online-Kurs für ${isin}: ${f}`)],
       buchungen: kat.buchungen, kartenFehlend: kat.kartenFehlend,
       budget: budget(kat.buchungen),
     };
   }
 
-  return { neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen };
+  return { neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse };
 });
