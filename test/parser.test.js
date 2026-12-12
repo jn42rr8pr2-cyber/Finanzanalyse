@@ -247,3 +247,16 @@ test('Holdings: iShares-CSV erkennen und Look-through nach Exposure', () => {
   assert.strictEqual(lt.sektoren.find((l) => l.name === 'IT').wert, 1000);
   assert.ok(Math.abs(lt.abdeckung - 2 / 3) < 1e-9);
 });
+
+test('Holdings: Vanguard-Format (Holding name, % of market value, Region als Ländercode)', () => {
+  const Hd = require('../src/holdings');
+  const z = [['This file was downloaded on 12 Dec 2026'], [], ['Holdings details'], ['Vanguard FTSE All-World UCITS ETF (USD) Distributing'], ['As at 31 Oct 2026'], [],
+    ['Ticker', 'Holding name', '% of market value', 'Sector', 'Region', 'Market value', 'Shares'],
+    ['AAPL', 'Apple Inc', '4.7436%', 'Technology', 'US', 'US$1', '1'], ['2330', 'Taiwan Semiconductor', '1.6847%', 'Technology', 'TW', 'US$1', '1']];
+  const h = Hd.auswerten(z, 'x.xlsx');
+  assert.strictEqual(h.stand, '2026-10-31');
+  assert.ok(Math.abs(h.positionen[0].gewicht - 0.047436) < 1e-9);
+  assert.strictEqual(Hd.landName(h.positionen[1].land), 'Taiwan');
+  assert.strictEqual(Hd.sektorName(h.positionen[0].sektor), 'IT');
+  assert.strictEqual(Hd.schluessel({ name: 'Apple Inc' }), Hd.schluessel({ name: 'APPLE' }));
+});

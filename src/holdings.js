@@ -29,8 +29,8 @@ function csvZeilen(text) {
 
 const SPALTEN = {
   name: /^(name|bezeichnung|holding|holding name|security|security name|wertpapier|instrument|emittent|issuer|titel)$/i,
-  gewicht: /(gewicht|weight|% of (net )?assets|% des|anteil|% fund|% market value|portfolio %|%\s*$)/i,
-  land: /^(standort|land|country|location|domicile|sitzland|country of risk)$/i,
+  gewicht: /(gewicht|weight|%\s*(of\s*)?(the\s*)?(net\s*)?(assets|market value|fund|portfolio|nav)|% des|anteil|portfolio %|%\s*$)/i,
+  land: /^(standort|land|country|location|domicile|sitzland|country of risk|region)$/i,
   sektor: /^(sektor|sector|branche|industry|gics sector)$/i,
   isin: /^isin$/i,
   ticker: /^(emittententicker|ticker|symbol|börsenticker|issuer ticker)$/i,
@@ -49,8 +49,10 @@ function auswerten(zeilen, dateiname = '') {
   const vorspann = zeilen.slice(0, kopf).map((z) => z.filter(Boolean).join(' ')).join(' \n ');
   const isins = [...new Set(((vorspann + ' ' + dateiname).match(/\b[A-Z]{2}[A-Z0-9]{9}\d\b/g) || []))];
   const MON = { jan: '01', feb: '02', 'mär': '03', mar: '03', apr: '04', mai: '05', may: '05', jun: '06', jul: '07', aug: '08', sep: '09', sept: '09', okt: '10', oct: '10', nov: '11', dez: '12', dec: '12' };
-  let datum = (vorspann.match(/(\d{2})\.(\d{2})\.(\d{4})/) || vorspann.match(/(\d{2})\/(\d{2})\/(\d{4})/) || []);
-  const dm = vorspann.match(/(\d{1,2})\.?[\s-]?([A-Za-zä]{3,4})\.?[\s-]?(\d{4})/);
+  const stand = vorspann.match(/(?:as at|as of|stand|per|zum)\s*:?\s*([^\n]{6,20})/i);
+  const quelle = stand ? stand[1] : vorspann;
+  let datum = (quelle.match(/(\d{2})\.(\d{2})\.(\d{4})/) || quelle.match(/(\d{2})\/(\d{2})\/(\d{4})/) || []);
+  const dm = quelle.match(/(\d{1,2})\.?[\s-]?([A-Za-zä]{3,4})\.?[\s-]?(\d{4})/);
   if (!datum.length && dm && MON[dm[2].toLowerCase()]) datum = [null, dm[1].padStart(2, '0'), MON[dm[2].toLowerCase()], dm[3]];
   const positionen = [];
   for (const z of zeilen.slice(kopf + 1)) {
@@ -83,7 +85,7 @@ function schluessel(p) {
     .replace(/\s+/g, ' ').trim();
 }
 
-const LAND = { 'vereinigte staaten': 'USA', 'united states': 'USA', usa: 'USA', 'us': 'USA', japan: 'Japan', 'vereinigtes königreich': 'Großbritannien', 'united kingdom': 'Großbritannien', 'großbritannien': 'Großbritannien', kanada: 'Kanada', canada: 'Kanada', frankreich: 'Frankreich', france: 'Frankreich', schweiz: 'Schweiz', switzerland: 'Schweiz', deutschland: 'Deutschland', germany: 'Deutschland', china: 'China', taiwan: 'Taiwan', indien: 'Indien', india: 'Indien', australien: 'Australien', australia: 'Australien', niederlande: 'Niederlande', netherlands: 'Niederlande', 'südkorea': 'Südkorea', 'korea (south)': 'Südkorea', 'korea, republic of': 'Südkorea', 'south korea': 'Südkorea', korea: 'Südkorea', schweden: 'Schweden', sweden: 'Schweden', 'dänemark': 'Dänemark', denmark: 'Dänemark', spanien: 'Spanien', spain: 'Spanien', italien: 'Italien', italy: 'Italien', irland: 'Irland', ireland: 'Irland', brasilien: 'Brasilien', brazil: 'Brasilien', 'hongkong': 'Hongkong', 'hong kong': 'Hongkong' };
+const LAND = { us: 'USA', jp: 'Japan', gb: 'Großbritannien', uk: 'Großbritannien', ca: 'Kanada', fr: 'Frankreich', ch: 'Schweiz', de: 'Deutschland', cn: 'China', tw: 'Taiwan', in: 'Indien', au: 'Australien', nl: 'Niederlande', kr: 'Südkorea', se: 'Schweden', dk: 'Dänemark', es: 'Spanien', it: 'Italien', ie: 'Irland', br: 'Brasilien', hk: 'Hongkong', sg: 'Singapur', fi: 'Finnland', no: 'Norwegen', be: 'Belgien', za: 'Südafrika', sa: 'Saudi-Arabien', mx: 'Mexiko', il: 'Israel', 'vereinigte staaten': 'USA', 'united states': 'USA', usa: 'USA', japan: 'Japan', 'vereinigtes königreich': 'Großbritannien', 'united kingdom': 'Großbritannien', 'großbritannien': 'Großbritannien', kanada: 'Kanada', canada: 'Kanada', frankreich: 'Frankreich', france: 'Frankreich', schweiz: 'Schweiz', switzerland: 'Schweiz', deutschland: 'Deutschland', germany: 'Deutschland', china: 'China', taiwan: 'Taiwan', indien: 'Indien', india: 'Indien', australien: 'Australien', australia: 'Australien', niederlande: 'Niederlande', netherlands: 'Niederlande', 'südkorea': 'Südkorea', 'korea (south)': 'Südkorea', 'korea, republic of': 'Südkorea', 'south korea': 'Südkorea', korea: 'Südkorea', schweden: 'Schweden', sweden: 'Schweden', 'dänemark': 'Dänemark', denmark: 'Dänemark', spanien: 'Spanien', spain: 'Spanien', italien: 'Italien', italy: 'Italien', irland: 'Irland', ireland: 'Irland', brasilien: 'Brasilien', brazil: 'Brasilien', 'hongkong': 'Hongkong', 'hong kong': 'Hongkong' };
 const SEKTOR = { 'informationstechnologie': 'IT', 'information technology': 'IT', technology: 'IT', 'it': 'IT', financials: 'Finanzen', finanzen: 'Finanzen', finanzwesen: 'Finanzen', 'roh-, hilfs- & betriebsstoffe': 'Rohstoffe', telekommunikation: 'Kommunikation', 'consumer cyclical': 'Zyklischer Konsum', 'consumer defensive': 'Basiskonsum', financial: 'Finanzen', 'gesundheitsversorgung': 'Gesundheit', 'health care': 'Gesundheit', healthcare: 'Gesundheit', gesundheit: 'Gesundheit', 'nicht-basiskonsumgüter': 'Zyklischer Konsum', 'zyklische konsumgüter': 'Zyklischer Konsum', 'consumer discretionary': 'Zyklischer Konsum', 'basiskonsumgüter': 'Basiskonsum', 'consumer staples': 'Basiskonsum', industrials: 'Industrie', industrie: 'Industrie', kommunikation: 'Kommunikation', 'communication services': 'Kommunikation', 'telecommunications': 'Kommunikation', energie: 'Energie', energy: 'Energie', materialien: 'Rohstoffe', materials: 'Rohstoffe', 'basic materials': 'Rohstoffe', versorger: 'Versorger', utilities: 'Versorger', immobilien: 'Immobilien', 'real estate': 'Immobilien' };
 const norm = (map) => (s) => { const k = String(s || '').trim().toLowerCase(); return map[k] || (s ? String(s).trim() : 'Sonstige'); };
 
