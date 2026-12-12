@@ -1,0 +1,67 @@
+{
+  "name": "finanzanalyse",
+  "version": "0.1.0",
+  "description": "Budget- und Depotanalyse aus Bank-Unterlagen (lokal)",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "dist:mac": "electron-builder --mac",
+    "dist:win": "electron-builder --win"
+  },
+  "author": "Felix Bartels",
+  "license": "UNLICENSED",
+  "private": true,
+  "productName": "Finanzanalyse",
+  "build": {
+    "appId": "de.felix.finanzanalyse",
+    "productName": "Finanzanalyse",
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**",
+      "renderer/**",
+      "!node_modules/pdfjs-dist/legacy/build/*.map",
+      "!node_modules/pdfjs-dist/build/**"
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "category": "public.app-category.finance",
+      "icon": "build/icon.png",
+      "x64ArchFiles": "**/node_modules/@napi-rs/**"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "directories": {
+      "buildResources": "build"
+    },
+    "copyright": "© 2026 Felix Bartels · erstellt mit Claude Opus 5.5"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^4.10.38"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  }
+}

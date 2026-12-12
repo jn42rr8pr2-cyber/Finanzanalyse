@@ -1,0 +1,138 @@
+// Finanzanalyse – Hauptprozess (Electron). Alle Daten bleiben lokal.
+const { app, BrowserWindow, ipcMain, dialog, shell, session } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const { pdfZeilen } = require('./src/pdftext');
+const { analysiere } = require('./src/parser');
+
+let win;
+const datenDatei = () => path.join(app.getPath('userData'), 'finanzdaten.json');
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1440, height: 920, minWidth: 1050, minHeight: 680,
+    title: 'Finanzanalyse',
+    icon: path.join(__dirname, 'renderer', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false }
+  });
+  win.setMenuBarVisibility(false);
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+app.setAboutPanelOptions({ copyright: 'Felix Bartels · erstellt mit Claude Opus 5.5' });
+app.whenReady().then(() => {
+  // Kein Netzwerkzugriff aus dem Fenster heraus
+  session.defaultSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: /^https?:/i.test(d.url) }));
+  createWindow();
+});
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
+
+const handle = (name, fn) => ipcMain.handle(name, async (_e, ...args) => {
+  try { return { ok: true, data: await fn(...args) }; }
+  catch (err) { return { ok: false, error: err.message || String(err) }; }
+});
+
+// ---------- Daten ----------
+handle('daten-laden', async () => (fs.existsSync(datenDatei()) ? JSON.parse(fs.readFileSync(datenDatei(), 'utf8')) : null));
+handle('daten-speichern', async (d) => {
+  const tmp = datenDatei() + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(d));
+  fs.renameSync(tmp, datenDatei());
+  return true;
+});
+handle('datenordner', async () => { shell.showItemInFolder(datenDatei()); return true; });
+
+handle('sicherung-speichern', async (d, name) => {
+  const r = await dialog.showSaveDialog(win, {
+    title: name ? 'Voreinstellungen speichern' : 'Sicherung speichern',
+    defaultPath: path.join(app.getPath('documents'), name || `Finanzanalyse-Sicherung-${new Date().toISOString().slice(0, 10)}.json`),
+    filters: [{ name: 'Sicherung', extensions: ['json'] }]
+  });
+  if (r.canceled || !r.filePath) return null;
+  fs.writeFileSync(r.filePath, JSON.stringify(d, null, 1));
+  return r.filePath;
+});
+handle('sicherung-laden', async (titel) => {
+  const r = await dialog.showOpenDialog(win, { title: titel || 'Sicherung laden', properties: ['openFile'], filters: [{ name: 'Sicherung', extensions: ['json'] }] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  return JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8'));
+});
+
+// ---------- Import aus dem Finanzen-Ordner ----------
+const { analysiereCsv } = require('./src/parser');
+
+function standardOrdner() {
+  const h = app.getPath('home');
+  const kandidaten = [
+    path.join(h, 'iCloudDrive', 'Finanzen'),
+    path.join(h, 'Library', 'Mobile Documents', 'com~apple~CloudDocs', 'Finanzen'),
+    path.join(h, 'iCloud Drive', 'Finanzen'),
+  ];
+  return kandidaten.find((k) => fs.existsSync(k)) || '';
+}
+handle('standard-ordner', async () => standardOrdner());
+handle('ordner-waehlen', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Finanzen-Ordner wählen (je Konto ein Unterordner)', properties: ['openDirectory'] });
+  return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+});
+
+function dateienIn(dir, tiefe = 0, out = []) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.name.startsWith('.')) continue;
+    const p = path.join(dir, e.name);
+    if (e.isDirectory() && tiefe < 3) dateienIn(p, tiefe + 1, out);
+    else if (/\.(pdf|csv)$/i.test(e.name)) out.push(p);
+  }
+  return out;
+}
+
+async function lies(f, root) {
+  const st = fs.statSync(f);
+  const rel = path.relative(root, f).split(path.sep);
+  const ordner = rel.length > 1 ? rel[0] : '';
+  const basis = { pfad: f, ordner, datei: path.basename(f), mtime: st.mtimeMs, size: st.size };
+  try {
+    const bytes = fs.readFileSync(f);
+    const hash = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+    let erg;
+    if (/\.csv$/i.test(f)) erg = analysiereCsv(bytes.toString('utf8'), basis.datei);
+    else erg = analysiere(await pdfZeilen(bytes), basis.datei);
+    return { ...erg, ...basis, hash };
+  } catch (err) {
+    return { ...basis, hash: 'fehler-' + st.size + '-' + st.mtimeMs, art: 'fehler', bank: '', hinweise: ['Datei konnte nicht gelesen werden: ' + (err.message || err)], buchungen: [], trades: [], positionen: [] };
+  }
+}
+
+// Liest nur neue oder geänderte Dateien (Pfad, Änderungsdatum, Größe)
+handle('ordner-einlesen', async (root, bekannt, alles) => {
+  if (!root || !fs.existsSync(root)) throw new Error('Ordner nicht gefunden: ' + root);
+  const alle = dateienIn(root);
+  const neu = alle.filter((f) => { if (alles) return true; const b = bekannt[f]; if (!b) return true; const st = fs.statSync(f); return b.mtime !== st.mtimeMs || b.size !== st.size; });
+  const out = [];
+  let i = 0;
+  for (const f of neu) {
+    out.push(await lies(f, root));
+    i++;
+    if (win && !win.isDestroyed()) win.webContents.send('fortschritt', { i, n: neu.length, datei: path.basename(f) });
+  }
+  return { gesamt: alle.length, ergebnisse: out };
+});
+handle('rohtext', async (f) => {
+  const s = await pdfZeilen(fs.readFileSync(f));
+  return s.map((z, i) => `--- Seite ${i + 1} ---\n` + z.join('\n')).join('\n');
+});
+handle('datei-oeffnen', async (f) => { if (f && fs.existsSync(f)) await shell.openPath(f); return true; });
+handle('datei-zeigen', async (f) => { if (f && fs.existsSync(f)) shell.showItemInFolder(f); return true; });
+
+// ---------- PDF-Bericht ----------
+handle('export-pdf', async (html, baseName) => {
+  const r = await dialog.showSaveDialog(win, { title: 'Bericht als PDF speichern', defaultPath: path.join(app.getPath('documents'), `${baseName}.pdf`), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+  if (r.canceled || !r.filePath) return null;
+  const pw = new BrowserWindow({ show: false, webPreferences: { javascript: false } });
+  try {
+    await pw.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    fs.writeFileSync(r.filePath, await pw.webContents.printToPDF({ pageSize: 'A4', printBackground: true, margins: { top: 0.5, bottom: 0.5, left: 0.5, right: 0.5 } }));
+  } finally { pw.destroy(); }
+  return r.filePath;
+});

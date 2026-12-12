@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>Finanzanalyse</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <img src="icon.png" alt="">
+  <h1>Finanzanalyse</h1>
+  <span id="stand" class="muted small"></span>
+  <div class="spacer"></div>
+  <span id="fortschritt" class="muted small"></span>
+  <button id="btnEinlesen" class="primary" title="Neue und geänderte Unterlagen aus dem Finanzen-Ordner einlesen">Neue Unterlagen einlesen</button>
+  <button id="btnTheme" title="Darstellung umschalten"></button>
+</header>
+<nav class="tabs" id="tabs">
+  <button data-tab="pruefung">Prüfbericht</button>
+  <button data-tab="depot" class="active">Depot-Auswertung</button>
+  <button data-tab="kinder">Kinder-Depots</button>
+  <button data-tab="budget">Budget</button>
+  <button data-tab="buchungen">Buchungen</button>
+  <button data-tab="wp">Wertpapier-Buchungen</button>
+  <button data-tab="regeln">Kategorien &amp; Regeln</button>
+  <button data-tab="einst">Einstellungen</button>
+</nav>
+<main id="main"></main>
+<dialog id="dlg"><div id="dlgInhalt"></div><div class="dlgbtn" id="dlgBtn"></div></dialog>
+<div id="toast" hidden></div>
+<script src="../src/kern.js"></script>
+<script src="charts.js"></script>
+<script src="app.js"></script>
+<script src="signatur.js"></script>
+</body>
+</html>

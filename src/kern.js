@@ -1,0 +1,595 @@
+// Rechenkern: Datenbestand, Import-Zusammenführung, FIFO, IZF, Budget.
+// Läuft im Fenster (window.Kern) und in den Tests (require).
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.Kern = api;
+})(typeof self !== 'undefined' ? self : this, function () {
+  const TAG = 86400000;
+  const r2 = (x) => Math.round(x * 100) / 100;
+  const heuteIso = () => new Date().toISOString().slice(0, 10);
+  const tageZwischen = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / TAG);
+  function hash(s) {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(36);
+  }
+
+  // ------------------------------------------------------------------
+  // Voreinstellungen (aus Felix' Anforderungen)
+  // ------------------------------------------------------------------
+  // Persönliche Voreinstellungen (Konten, Kinder, eigene Regeln) liegen NICHT im Code,
+  // sondern in einer lokalen Datei, die unter Einstellungen geladen wird.
+  // Unbekannte Ordner werden beim Import automatisch als Konto angelegt.
+  const KONTEN = [];
+  const KINDER = [];
+  const HEBEL = ['FR0010755611'];
+
+  const K = (name, art, extra = {}) => ({ name, art, ...extra });
+  const KATEGORIEN = [
+    K('Gehalt', 'einnahme'), K('Gehalt Partner/in', 'einnahme'), K('Elterngeld', 'einnahme'), K('Arbeitsagentur', 'einnahme'),
+    K('Familie', 'einnahme'), K('Einspeisung & Erstattungen Energie', 'einnahme'), K('Steuererstattung', 'einnahme', { einmalig: true }),
+    K('Rückzahlung privater Kredit', 'einnahme', { einmalig: true }), K('Autoverkauf', 'einnahme', { einmalig: true }), K('Rente (einmalig)', 'einnahme', { einmalig: true }), K('Sonstige Einnahmen', 'einnahme'),
+    K('Wohnen & Kredite', 'ausgabe'), K('Lebensmittel & Drogerie', 'ausgabe'), K('Energie & Nebenkosten', 'ausgabe'), K('Versicherungen & Vorsorge', 'ausgabe'),
+    K('Mobilität', 'ausgabe'), K('Kita & Kinder', 'ausgabe'), K('Haus, Garten & Einrichtung', 'ausgabe'), K('Gesundheit & Pflege', 'ausgabe'), K('Kleidung', 'ausgabe'),
+    K('Kommunikation & Medien', 'ausgabe'), K('Online-Käufe (Amazon/PayPal)', 'ausgabe'), K('Freizeit, Sport & Gastro', 'ausgabe'), K('Urlaub & Reisen', 'ausgabe'),
+    K('Hobby & Bildung', 'ausgabe'), K('Geschenke & Familie', 'ausgabe'), K('Steuern & Gebühren', 'ausgabe'), K('Bargeld', 'ausgabe'),
+    K('Kreditkarten (nicht aufgeschlüsselt)', 'ausgabe'), K('Sonstiges', 'ausgabe'),
+    K('Sparen & Investieren', 'sparen'),
+    K('Umbuchung eigene Konten', 'ausgeklammert'), K('Schulfahrt (dienstlich)', 'ausgeklammert'), K('Kreditkartenausgleich (aufgeschlüsselt)', 'ausgeklammert'), K('Depotverkauf', 'ausgeklammert'),
+  ];
+  // Regeln: Reihenfolge entscheidet. muster = Suchbegriffe mit | getrennt (Groß/Klein egal).
+  const R = (muster, kategorie, extra = {}) => ({ muster, kategorie, ...extra });
+  const REGELN = [
+    R('Bargeld Klassenfahrt|Klassenfahrt|Schulfahrt|Kluehspies|Omnibusfahrten', 'Schulfahrt (dienstlich)'),
+    R('Bargeldauszahlung|Geldautomat', 'Schulfahrt (dienstlich)', { monate: [1], hinweis: 'Barabhebungen im Januar = Klassenfahrt-Gelder' }),
+    R('Amazon Visa|Bank Norwegian|LANDESBANK BERLIN|KARTENABRECHNUNG', 'Kreditkarten (nicht aufgeschlüsselt)', { richtung: 'aus', feld: 'empfaenger' }),
+    R('Sparplan ISIN|Scalable Capital|Trade Republic|Wertpapierkauf', 'Sparen & Investieren', { richtung: 'aus' }),
+    R('Wertpapierverkauf|Depotverkauf|Wertpapierabrechnung Verkauf', 'Depotverkauf', { richtung: 'ein' }),
+    R('Renten Service|Rentenversicherung', 'Rente (einmalig)', { richtung: 'ein' }),
+    R('Gehalt|Lohn|Bezuege|Bezüge|Besoldung', 'Gehalt', { richtung: 'ein' }),
+    R('Bundesagentur|BA-Service', 'Arbeitsagentur', { richtung: 'ein' }),
+    R('Elterngeld|Elterngeldstelle', 'Elterngeld', { richtung: 'ein' }),
+    R('Finanzamt|Finanzkasse', 'Steuererstattung', { richtung: 'ein' }),
+    R('HANSEWERK|NETZ AG|Tibber|Octopus|Vattenfall|Einspeisung', 'Einspeisung & Erstattungen Energie', { richtung: 'ein' }),
+    R('AXA Krankenvers|DBV|Beihilfe|AOK|Krankenkasse|Unfallkasse', 'Gesundheit & Pflege', { richtung: 'ein' }),
+    R('Darl.-Leistung|IB SH|Santander|Darlehen|Miete', 'Wohnen & Kredite', { richtung: 'aus' }),
+    R('Tankrechnung|ARAL|SHELL|ESSO|TANKSTELLE|JET |DB Vertrieb|Deutsche Bahn|PARKAUTOMAT|Parkhaus|Kfz-Steuer|HVV|Westfalen Tank|Hoyer', 'Mobilität', { richtung: 'aus' }),
+    R('HANSEWERK|Vattenfall|Tibber|Octopus|Raiff. Energie|RAIFFEISEN ENERGIE|WASSERBESCHAFFUNG|Stadtwerke|Schornsteinfeger', 'Energie & Nebenkosten', { richtung: 'aus' }),
+    R('DBV|HUK|Condor|AXA|Allianz|AWP|Versicherung|Debeka|Signal Iduna|ottonova', 'Versicherungen & Vorsorge', { richtung: 'aus' }),
+    R('Johanniter|Kita|Kindergarten|Tonies|Toniebox|Schulgeld', 'Kita & Kinder', { richtung: 'aus' }),
+    R('Apple Services|iTunes|apple.com|Netflix|Spotify|Disney|Telefonica|Telekom|Vodafone|TNG|Kieler Zeitung|Rundfunk|freenet|congstar|Anthropic|Audible|YouTube', 'Kommunikation & Medien', { richtung: 'aus' }),
+    R('REWE|LIDL|ALDI|EDEKA|NETTO|PENNY|ROSSMANN|DM-DROGERIE|DM DROGERIE|KAUFLAND|BAECKEREI|BÄCKEREI|famila|COFFEE CIRCLE|Markant|Sky Markt|Hofladen', 'Lebensmittel & Drogerie', { richtung: 'aus' }),
+    R('APOTHEKE|PVS|Praxis|Krankenhaus|OSTEOPATH|Zahnarzt|Physio|Optik|Fielmann|Arzt|Klinik', 'Gesundheit & Pflege', { richtung: 'aus' }),
+    R('TAKKO|ZALANDO|H&M|C&A|DEICHMANN|KLEIDER|Primark|Kik ', 'Kleidung', { richtung: 'aus' }),
+    R('BAUHAUS|HORNBACH|OBI |RICHTER BAUSTOFFE|BAUXPERT|IKEA|HOEFFNER|GAERTNEREI|DAHLINGER|Elektro|Kanalreinigung|Tapeten|Clen Solar|Dehner|Poco|Jysk|Möbel', 'Haus, Garten & Einrichtung', { richtung: 'aus' }),
+    R('Förderverein|Foerderverein|Kirchenkreis|Spende|Geschenk|UNICEF|Brot für die Welt', 'Geschenke & Familie', { richtung: 'aus' }),
+    R('Finanzamt|Bundeskasse|Gebühr|Entgelt|Zoll', 'Steuern & Gebühren', { richtung: 'aus' }),
+    R('Hotel|SKISTAR|booking.com|Airbnb|Reisen|Ferienwohnung|Jugendherberge|Fähre|Lufthansa|Ryanair|Eurowings', 'Urlaub & Reisen', { richtung: 'aus' }),
+    R('TheosGym|Tennis|SHTV|Restaurant|IMBISS|KITCHEN|GASTHAUS|Pizza|McDonald|Burger|Cafe|Café|Kino|Schwimmbad|Freizeitpark|Eiscafe|Decathlon|Sportverein|SV ', 'Freizeit, Sport & Gastro', { richtung: 'aus' }),
+    R('Buchhandlung|Thalia|Hugendubel|Volkshochschule|DPG|Filament|Fortbildung|Coursera|Udemy', 'Hobby & Bildung', { richtung: 'aus' }),
+    R('Bargeldauszahlung|Geldautomat', 'Bargeld', { richtung: 'aus' }),
+    R('AMAZON|AMZN|PayPal|Zahlungsdienst', 'Online-Käufe (Amazon/PayPal)', { richtung: 'aus' }),
+  ];
+
+  // Lokale Voreinstellungen übernehmen (ersetzt Konten/Kinder/Kategorien/Regeln, Daten bleiben)
+  function voreinstellungen(bestand, v) {
+    if (!v || v.art !== 'finanzanalyse-voreinstellungen') throw new Error('Keine Voreinstellungs-Datei.');
+    const alteKat = new Set(bestand.kategorien.map((k) => k.name));
+    if (Array.isArray(v.konten)) {
+      const neu = v.konten.map((k) => ({ ...k }));
+      for (const k of bestand.konten) if (!neu.some((n) => n.ordner === k.ordner)) neu.push(k);
+      bestand.konten = neu;
+    }
+    if (Array.isArray(v.kinder)) bestand.kinder = v.kinder.map((k) => ({ ...k }));
+    if (Array.isArray(v.hebel)) bestand.hebel = [...v.hebel];
+    if (Array.isArray(v.kategorien)) bestand.kategorien = v.kategorien.map((k) => ({ ...k }));
+    if (Array.isArray(v.regeln)) bestand.regeln = v.regeln.map((r, i) => ({ id: 'v' + i, ...r }));
+    return { neueKategorien: bestand.kategorien.filter((k) => !alteKat.has(k.name)).length };
+  }
+
+  function neuerBestand() {
+    return {
+      version: 1,
+      ordner: '',
+      konten: KONTEN.map((k) => ({ ...k })),
+      kinder: KINDER.map((k) => ({ ...k })),
+      hebel: [...HEBEL],
+      kategorien: KATEGORIEN.map((k) => ({ ...k })),
+      regeln: REGELN.map((r, i) => ({ id: 'r' + i, ...r })),
+      dateien: {},      // hash -> {pfad, ordner, datei, mtime, bank, art, zeitraum, korrektur, hinweise, ersetztDurch, duplikatVon}
+      buchungen: [],    // Giro- und Kartenbuchungen
+      trades: [],       // Wertpapierbuchungen
+      bestaende: [],    // Positionen aus Depotauszügen
+      karten: [],       // Kreditkartenabrechnungen (Kopf)
+      kurse: {},        // isin -> {kurs, datum, quelle}
+      manuell: { kategorie: {}, einstand: {} }, // Buchungs-ID -> Kategorie; Trade-ID -> Einstand
+      bekannt: {},      // pfad -> {mtime, size, hash}
+      protokoll: [],
+    };
+  }
+
+  // ------------------------------------------------------------------
+  // Import: Ergebnisse der Parser in den Bestand übernehmen
+  // ------------------------------------------------------------------
+  const tradeSchluessel = (t) => [t.ordner, t.isin, t.typ, t.datum, Math.round(Math.abs(t.betrag || 0) * 100), Math.round((t.stueck || 0) * 1000)].join('|');
+
+  function entferneDatei(bestand, h) {
+    bestand.buchungen = bestand.buchungen.filter((b) => b.datei !== h);
+    bestand.trades = bestand.trades.filter((t) => t.datei !== h);
+    bestand.bestaende = bestand.bestaende.filter((p) => p.datei !== h);
+    bestand.karten = bestand.karten.filter((k) => k.datei !== h);
+  }
+
+  // ergebnisse: [{hash, pfad, ordner, datei, mtime, size, bank, art, ...Parserausgabe}]
+  function uebernehme(bestand, ergebnisse) {
+    const bericht = { neu: [], duplikate: [], ersetzt: [], uebersprungen: [], fehler: [], buchungen: 0, trades: 0, bestaende: 0, naeherungErsetzt: 0 };
+    for (const e of ergebnisse) {
+      if (e.pfad) bestand.bekannt[e.pfad] = { mtime: e.mtime, size: e.size, hash: e.hash };
+      if (e.hash && bestand.dateien[e.hash]) { bericht.duplikate.push(e.datei); continue; }
+      const meta = { pfad: e.pfad, ordner: e.ordner, datei: e.datei, mtime: e.mtime, bank: e.bank, art: e.art, konto: e.konto, zeitraum: e.zeitraum || null, korrektur: !!e.korrektur, hinweise: e.hinweise || [], saldoOk: e.saldoOk ?? null, importiert: heuteIso() };
+      bestand.dateien[e.hash] = meta;
+      if (e.art === 'fehler' || e.art === 'unbekannt') { bericht.fehler.push(e.datei); continue; }
+      if (e.art === 'info') { bericht.uebersprungen.push(e.datei); continue; }
+      // Korrekturauszug ersetzt das Original desselben Kontos und Zeitraums
+      if (e.korrektur && e.zeitraum) {
+        for (const [h, d] of Object.entries(bestand.dateien)) {
+          if (h === e.hash || d.ersetztDurch || d.konto !== e.konto || !d.zeitraum) continue;
+          if (d.zeitraum.von === e.zeitraum.von && d.zeitraum.bis === e.zeitraum.bis) { entferneDatei(bestand, h); d.ersetztDurch = e.hash; bericht.ersetzt.push(d.datei); }
+        }
+      } else if (e.zeitraum && e.konto) {
+        // Original nach der Korrektur eingelesen -> verwerfen
+        const korr = Object.entries(bestand.dateien).find(([h, d]) => h !== e.hash && d.korrektur && !d.ersetztDurch && d.konto === e.konto && d.zeitraum && d.zeitraum.von === e.zeitraum.von && d.zeitraum.bis === e.zeitraum.bis);
+        if (korr) { meta.ersetztDurch = korr[0]; bericht.ersetzt.push(e.datei); continue; }
+      }
+      bericht.neu.push(e.datei);
+      let konto = bestand.konten.find((k) => k.ordner === e.ordner);
+      if (!konto && e.ordner) {
+        konto = { ordner: e.ordner, name: e.ordner, typ: e.art === 'karte' ? 'karte' : (e.art === 'konto' && e.bank === 'ING') ? 'giro' : 'depot', inhaber: '', gruppe: e.ordner, auto: true };
+        bestand.konten.push(konto);
+      }
+      konto = konto || { typ: 'depot', name: e.ordner };
+      // Buchungen (Giro, Karte; Verrechnungskonten der Broker nur als Quelle für Trades)
+      if (konto.typ === 'giro' || konto.typ === 'karte') {
+        for (const b of e.buchungen || []) {
+          const id = hash([e.ordner, e.bank, b.datum, b.betrag, b.text].join('|'));
+          if (bestand.buchungen.some((x) => x.id === id)) continue;
+          bestand.buchungen.push({ id, ordner: e.ordner, konto: e.bank === 'ING' ? 'ING Girokonto' : e.bank, datum: b.datum, betrag: b.betrag, art: b.art, empfaenger: b.empfaenger, text: b.text, datei: e.hash });
+          bericht.buchungen++;
+        }
+        if (e.karte) bestand.karten.push({ ...e.karte, datei: e.hash, ordner: e.ordner });
+      }
+      for (const t0 of e.trades || []) {
+        const t = { ...t0, ordner: e.ordner, datei: e.hash };
+        t.id = hash(tradeSchluessel(t) + '|' + e.hash);
+        // gleiche Buchung schon vorhanden?
+        const gleich = bestand.trades.find((x) => x.ordner === t.ordner && x.isin === t.isin && x.typ === t.typ && Math.abs(Math.abs(x.betrag || 0) - Math.abs(t.betrag || 0)) < 0.011 && Math.abs(tageZwischen(x.datum, t.datum)) <= 4 && (x.typ !== 'kauf' && x.typ !== 'verkauf' || Math.abs((x.stueck || 0) - (t.stueck || 0)) < 0.02 * Math.max(1, x.stueck || 0)));
+        if (gleich) {
+          const rang = (z) => (z.quelle === 'abrechnung' ? 2 : 1) - (z.naeherung ? 0.5 : 0);
+          if (rang(t) > rang(gleich)) { Object.assign(gleich, t, { id: gleich.id }); bericht.naeherungErsetzt++; }
+          continue;
+        }
+        bestand.trades.push(t); bericht.trades++;
+      }
+      for (const p of e.positionen || []) { bestand.bestaende.push({ ...p, ordner: e.ordner, datei: e.hash }); bericht.bestaende++; }
+    }
+    bestand.protokoll.unshift({ zeit: new Date().toISOString(), ...bericht });
+    bestand.protokoll = bestand.protokoll.slice(0, 30);
+    return bericht;
+  }
+
+  // Stückzahlen aus Kontoauszügen (2 Nachkommastellen) an Depotauszüge angleichen
+  function gleicheNaeherungenAn(trades, bestaende) {
+    const out = trades.map((t) => ({ ...t }));
+    const gruppen = {};
+    for (const p of bestaende) if (p.stueck != null && p.isin) (gruppen[p.ordner + '|' + p.isin] = gruppen[p.ordner + '|' + p.isin] || []).push(p);
+    const hinweise = [];
+    for (const [key, liste] of Object.entries(gruppen)) {
+      const [ordner, isin] = key.split('|');
+      const stichtage = [...new Map(liste.map((p) => [p.datum, p])).values()].sort((a, b) => a.datum.localeCompare(b.datum));
+      let vorher = null;
+      for (const s of stichtage) {
+        const bis = out.filter((t) => t.ordner === ordner && t.isin === isin && t.datum <= s.datum);
+        const bestand = bis.reduce((sum, t) => sum + stueckWirkung(t), 0);
+        const diff = s.stueck - bestand;
+        if (Math.abs(diff) > 0.001) {
+          const kandidaten = bis.filter((t) => !t.stueckGenau && t.typ === 'kauf' && (!vorher || t.datum > vorher));
+          const summe = kandidaten.reduce((x, t) => x + t.stueck, 0);
+          if (kandidaten.length && Math.abs(diff) <= kandidaten.length * 0.006 + 0.001) {
+            for (const t of kandidaten) { t.stueck += diff * (t.stueck / summe); t.angeglichen = true; t.kurs = Math.abs(t.betrag) / t.stueck; }
+          }
+        }
+        vorher = s.datum;
+      }
+    }
+    return { trades: out, hinweise };
+  }
+  function stueckWirkung(t) {
+    if (t.typ === 'kauf' || t.typ === 'einlieferung') return t.stueck || 0;
+    if (t.typ === 'verkauf' || t.typ === 'auslieferung' || t.typ === 'entgelt') return -(t.stueck || 0);
+    return 0;
+  }
+
+  // Abgleich: Bestand zu jedem Stichtag gegen Depotauszug
+  function abgleich(trades, bestaende) {
+    const out = [];
+    const seen = new Set();
+    for (const p of [...bestaende].sort((a, b) => (a.datum || '').localeCompare(b.datum || ''))) {
+      if (p.stueck == null || !p.isin) continue;
+      const key = p.ordner + p.isin + p.datum;
+      if (seen.has(key)) continue; seen.add(key);
+      const ist = trades.filter((t) => t.ordner === p.ordner && t.isin === p.isin && t.datum <= p.datum).reduce((s, t) => s + stueckWirkung(t), 0);
+      const diff = p.stueck - ist;
+      out.push({ ordner: p.ordner, isin: p.isin, name: p.name, datum: p.datum, auszug: p.stueck, berechnet: Math.round(ist * 1e6) / 1e6, diff: Math.round(diff * 1e6) / 1e6, ok: Math.abs(diff) <= 0.001 });
+    }
+    return out;
+  }
+
+  // Lücken: fehlende Monate je Depot (Sparpläne) und fehlende Kontoauszüge
+  function luecken(bestand) {
+    const out = [];
+    const monat = (d) => d.slice(0, 7);
+    const naechster = (m) => { const [y, mo] = m.split('-').map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`; };
+    // Girokonto: Monate ohne Auszug
+    const giroMonate = new Set(Object.values(bestand.dateien).filter((d) => d.art === 'konto' && d.ordner && (bestand.konten.find((k) => k.ordner === d.ordner) || {}).typ === 'giro' && d.zeitraum && !d.ersetztDurch).map((d) => monat(d.zeitraum.von)));
+    if (giroMonate.size) {
+      const sort = [...giroMonate].sort();
+      for (let m = sort[0]; m < sort[sort.length - 1]; m = naechster(m)) if (!giroMonate.has(m)) out.push({ art: 'Kontoauszug fehlt', ordner: 'ING Konto', text: `Girokonto ${m}` });
+    }
+    // Sparpläne: Monate ohne Kauf zwischen erstem und letztem Kauf (je Depot+ISIN mit ≥ 6 Sparplankäufen)
+    const gruppen = {};
+    for (const t of bestand.trades) if (t.typ === 'kauf' && !t.wiederanlage) (gruppen[t.ordner + '|' + t.isin] = gruppen[t.ordner + '|' + t.isin] || []).push(t);
+    for (const [key, liste] of Object.entries(gruppen)) {
+      if (liste.filter((t) => t.sparplan || t.quelle === 'kontoauszug').length < 6 && liste.length < 8) continue;
+      const ms = new Set(liste.map((t) => monat(t.datum)));
+      const sort = [...ms].sort();
+      const [ordner, isin] = key.split('|');
+      for (let m = sort[0]; m < sort[sort.length - 1]; m = naechster(m)) if (!ms.has(m)) out.push({ art: 'Kauf/Rate fehlt', ordner, isin, text: `${ordner}: kein Kauf ${isin} im ${m}` });
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------------
+  // Kurse: letzter bekannter Kurs je ISIN (Depotauszug, Abrechnung, manuell)
+  // ------------------------------------------------------------------
+  function kurse(bestand) {
+    const k = {};
+    const setze = (isin, kurs, datum, quelle) => {
+      if (!isin || !kurs || !datum) return;
+      if (!k[isin] || datum > k[isin].datum || (datum === k[isin].datum && quelle === 'manuell')) k[isin] = { kurs, datum, quelle };
+    };
+    for (const t of bestand.trades) if ((t.typ === 'kauf' || t.typ === 'verkauf') && t.kurs && t.stueckGenau !== false) setze(t.isin, t.kurs, t.datum, 'Abrechnung');
+    for (const p of bestand.bestaende) if (p.kurs) setze(p.isin, p.kurs, p.datum, 'Depotauszug');
+    for (const [isin, v] of Object.entries(bestand.kurse || {})) setze(isin, v.kurs, v.datum, v.quelle || 'manuell');
+    return k;
+  }
+  // Kursreihe je ISIN für Wertverläufe
+  function kursreihe(bestand) {
+    const r = {};
+    const add = (isin, d, kurs) => { if (isin && d && kurs) (r[isin] = r[isin] || []).push([d, kurs]); };
+    for (const t of bestand.trades) if ((t.typ === 'kauf' || t.typ === 'verkauf') && t.kurs && t.stueckGenau !== false) add(t.isin, t.datum, t.kurs);
+    for (const p of bestand.bestaende) add(p.isin, p.datum, p.kurs);
+    for (const [isin, v] of Object.entries(bestand.kurse || {})) add(isin, v.datum, v.kurs);
+    for (const isin of Object.keys(r)) r[isin].sort((a, b) => a[0].localeCompare(b[0]));
+    return r;
+  }
+  const kursAm = (reihe, isin, datum) => { const l = reihe[isin] || []; let k = null; for (const [d, v] of l) { if (d <= datum) k = v; else break; } return k ?? (l[0] ? l[0][1] : null); };
+
+  // ------------------------------------------------------------------
+  // IZF (XIRR)
+  // ------------------------------------------------------------------
+  function izf(flows) {
+    const f = flows.filter((x) => x.betrag && x.datum).map((x) => ({ t: Date.parse(x.datum), b: x.betrag })).sort((a, b) => a.t - b.t);
+    if (f.length < 2 || !f.some((x) => x.b > 0) || !f.some((x) => x.b < 0)) return null;
+    const t0 = f[0].t;
+    if (f[f.length - 1].t - t0 < TAG * 7) return null;
+    const npv = (r) => f.reduce((s, x) => s + x.b / Math.pow(1 + r, (x.t - t0) / TAG / 365.25), 0);
+    let lo = -0.99; let hi = 10; let flo = npv(lo); const fhi = npv(hi);
+    if (!Number.isFinite(flo) || !Number.isFinite(fhi) || flo * fhi > 0) return null;
+    for (let i = 0; i < 200; i++) {
+      const mid = (lo + hi) / 2; const fm = npv(mid);
+      if (Math.abs(fm) < 1e-8) return mid;
+      if (fm * flo > 0) { lo = mid; flo = fm; } else hi = mid;
+    }
+    return (lo + hi) / 2;
+  }
+
+  // ------------------------------------------------------------------
+  // FIFO je Depot und Wertpapier
+  // ------------------------------------------------------------------
+  function fifo(trades, { kursliste = {}, reihe = {}, heute = heuteIso(), einstandManuell = {} } = {}) {
+    const pos = new Map();
+    const pool = {}; // Auslieferungen: isin -> [lots]
+    const verkaeufe = []; const hinweise = [];
+    const sortiert = [...trades].filter((t) => t.isin).sort((a, b) => (a.datum || '').localeCompare(b.datum || '') || rangTyp(a.typ) - rangTyp(b.typ));
+    for (const t of sortiert) {
+      const key = t.ordner + '|' + t.isin;
+      if (!pos.has(key)) pos.set(key, { ordner: t.ordner, isin: t.isin, name: t.name || t.isin, lots: [], kaeufe: 0, verkaeufe: 0, wiederanlage: 0, dividenden: 0, realisiert: 0, gebuehren: 0, steuern: 0, einlieferungen: 0, flows: [], erster: t.datum, raten: 0, einzelkaeufe: 0, trades: [] });
+      const p = pos.get(key);
+      p.trades.push(t);
+      if (t.name && (p.name === p.isin || t.name.length > p.name.length)) p.name = t.name;
+      p.gebuehren += t.gebuehren || 0;
+      const b = t.betrag || 0;
+      if (t.typ === 'kauf') {
+        const kosten = -b;
+        p.lots.push({ datum: t.datum, stueck: t.stueck || 0, preis: (t.stueck ? kosten / t.stueck : 0) });
+        if (t.wiederanlage) p.wiederanlage += kosten; else p.kaeufe += kosten;
+        if (t.sparplan || t.quelle === 'kontoauszug') p.raten++; else p.einzelkaeufe++;
+        p.flows.push({ datum: t.datum, betrag: b });
+      } else if (t.typ === 'verkauf' || t.typ === 'entgelt' || t.typ === 'auslieferung') {
+        let rest = t.stueck || 0; let abgang = 0; const raus = [];
+        while (rest > 1e-9 && p.lots.length) {
+          const lot = p.lots[0]; const n = Math.min(rest, lot.stueck);
+          abgang += n * lot.preis; raus.push({ ...lot, stueck: n });
+          lot.stueck -= n; rest -= n;
+          if (lot.stueck < 1e-9) p.lots.shift();
+        }
+        if (rest > 0.001) hinweise.push(`${t.ordner}: ${t.typ} von ${t.stueck} ${t.name || t.isin} am ${t.datum}, aber nur ${r2((t.stueck || 0) - rest)} im Bestand.`);
+        if (t.typ === 'verkauf') {
+          const gewinn = b - abgang;
+          p.realisiert += gewinn; p.verkaeufe += b;
+          verkaeufe.push({ ordner: t.ordner, isin: t.isin, name: p.name, datum: t.datum, stueck: t.stueck, erloes: b, einstand: r2(abgang), gewinn: r2(gewinn) });
+          p.flows.push({ datum: t.datum, betrag: b });
+        } else if (t.typ === 'entgelt') {
+          p.realisiert -= abgang; // Depotentgelt per Anteilsverkauf
+        } else {
+          (pool[t.isin] = pool[t.isin] || []).push(...raus);
+          p.einlieferungen -= abgang; p.kaeufe -= abgang;
+          p.flows.push({ datum: t.datum, betrag: abgang, intern: true });
+        }
+      } else if (t.typ === 'einlieferung') {
+        let rest = t.stueck || 0; let kosten = 0;
+        const q = pool[t.isin] || [];
+        while (rest > 1e-9 && q.length) {
+          const lot = q[0]; const n = Math.min(rest, lot.stueck);
+          p.lots.push({ datum: lot.datum, stueck: n, preis: lot.preis }); kosten += n * lot.preis;
+          lot.stueck -= n; rest -= n; if (lot.stueck < 1e-9) q.shift();
+        }
+        if (rest > 1e-9) {
+          const manuell = einstandManuell[t.id];
+          const preis = manuell != null ? manuell / (t.stueck || 1) : (kursAm(reihe, t.isin, t.datum) || (kursliste[t.isin] || {}).kurs || 0);
+          p.lots.push({ datum: t.datum, stueck: rest, preis }); kosten += rest * preis;
+          if (manuell == null) hinweise.push(`${t.ordner}: Einlieferung ${t.stueck} ${t.name || t.isin} am ${t.datum} ohne Einstand – vorläufig zum Kurs des Tages bewertet (Näherung). Einstand bitte unter Wertpapier-Buchungen eintragen.`);
+        }
+        p.einlieferungen += kosten; p.kaeufe += kosten;
+        p.flows.push({ datum: t.datum, betrag: -kosten, intern: true });
+      } else if (t.typ === 'dividende') {
+        p.dividenden += b; p.steuern += t.steuern || 0;
+        p.flows.push({ datum: t.datum, betrag: b });
+      } else if (t.typ === 'vorabpauschale') {
+        p.steuern += Math.abs(b);
+      }
+    }
+    const out = [];
+    for (const p of pos.values()) {
+      p.stueck = p.lots.reduce((s, l) => s + l.stueck, 0);
+      if (p.stueck < 1e-6) p.stueck = 0;
+      p.einstand = r2(p.lots.reduce((s, l) => s + l.stueck * l.preis, 0));
+      const k = kursliste[p.isin];
+      p.kurs = k ? k.kurs : (p.stueck ? p.einstand / p.stueck : 0);
+      p.kursDatum = k ? k.datum : null; p.kursQuelle = k ? k.quelle : 'Einstand';
+      p.wert = r2(p.stueck * p.kurs);
+      p.kursgewinn = r2(p.wert - p.einstand);
+      p.nettoInvestiert = r2(p.kaeufe - p.verkaeufe);
+      p.dividendenAusgezahlt = r2(p.dividenden - p.wiederanlage);
+      p.gesamtgewinn = r2(p.wert - p.nettoInvestiert + p.dividendenAusgezahlt);
+      p.realisiert = r2(p.realisiert);
+      const flows = p.flows.filter((f) => !f.intern || true);
+      if (p.wert > 0) flows.push({ datum: heute, betrag: p.wert });
+      p.izf = izf(flows);
+      p.flowsMitWert = flows;
+      out.push(p);
+    }
+    return { positionen: out.sort((a, b) => b.wert - a.wert), verkaeufe, hinweise };
+  }
+  const rangTyp = (t) => ({ einlieferung: 0, kauf: 1, dividende: 2, vorabpauschale: 3, entgelt: 4, verkauf: 5, auslieferung: 6 }[t] ?? 9);
+
+  function summiere(positionen, heute = heuteIso()) {
+    const s = { wert: 0, einstand: 0, kaeufe: 0, verkaeufe: 0, nettoInvestiert: 0, dividenden: 0, dividendenAusgezahlt: 0, realisiert: 0, gebuehren: 0, steuern: 0, kursgewinn: 0, gesamtgewinn: 0 };
+    const flows = [];
+    for (const p of positionen) { for (const k of Object.keys(s)) s[k] += p[k] || 0; flows.push(...p.flows.filter((f) => !f.intern)); }
+    // interne Umbuchungen zwischen Depots heben sich auf; einseitige Einlieferungen zählen als Einzahlung
+    const intern = positionen.flatMap((p) => p.flows.filter((f) => f.intern));
+    const saldoIntern = intern.reduce((x, f) => x + f.betrag, 0);
+    if (Math.abs(saldoIntern) > 1) for (const f of intern) flows.push(f);
+    if (s.wert > 0) flows.push({ datum: heute, betrag: s.wert });
+    for (const k of Object.keys(s)) s[k] = r2(s[k]);
+    s.izf = izf(flows);
+    s.kursgewinnPct = s.einstand ? s.kursgewinn / s.einstand : null;
+    s.gesamtgewinnPct = s.nettoInvestiert > 0 ? s.gesamtgewinn / s.nettoInvestiert : null;
+    return s;
+  }
+
+  // Kennzahlen der letzten 12 Monate
+  function letzte12(trades, verkaeufe, heute = heuteIso()) {
+    const ab = new Date(Date.parse(heute) - 365 * TAG).toISOString().slice(0, 10);
+    const t12 = trades.filter((t) => t.datum > ab);
+    return {
+      realisiert: r2(verkaeufe.filter((v) => v.datum > ab).reduce((s, v) => s + v.gewinn, 0)),
+      dividenden: r2(t12.filter((t) => t.typ === 'dividende').reduce((s, t) => s + t.betrag, 0)),
+      gebuehren: r2(t12.reduce((s, t) => s + (t.gebuehren || 0), 0)),
+      nettoNeu: r2(t12.filter((t) => t.typ === 'kauf' && !t.wiederanlage).reduce((s, t) => s - t.betrag, 0) - t12.filter((t) => t.typ === 'verkauf').reduce((s, t) => s + t.betrag, 0)),
+    };
+  }
+
+  // Netto investiert und Wert über die Zeit (Monatsenden)
+  function verlauf(trades, reihe, { von, bis = heuteIso() } = {}) {
+    const sort = [...trades].filter((t) => t.datum).sort((a, b) => a.datum.localeCompare(b.datum));
+    if (!sort.length) return [];
+    const start = von || sort[0].datum;
+    const monate = [];
+    let d = new Date(start.slice(0, 7) + '-01T00:00:00Z');
+    const ende = new Date(bis + 'T00:00:00Z');
+    while (d <= ende) { const e = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)); monate.push(e > ende ? bis : e.toISOString().slice(0, 10)); d = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)); }
+    const out = [];
+    for (const m of monate) {
+      let netto = 0; const st = {};
+      for (const t of sort) {
+        if (t.datum > m) break;
+        if (t.typ === 'kauf' && !t.wiederanlage) netto += -t.betrag;
+        if (t.typ === 'verkauf') netto -= t.betrag;
+        st[t.isin] = (st[t.isin] || 0) + stueckWirkung(t);
+      }
+      let wert = 0;
+      for (const [isin, n] of Object.entries(st)) if (n > 1e-6) wert += n * (kursAm(reihe, isin, m) || 0);
+      out.push({ datum: m, netto: r2(netto), wert: r2(wert) });
+    }
+    return out;
+  }
+
+  // Modified Dietz je Monat, Jahre verkettet
+  function monatsrenditen(trades, reihe, bis = heuteIso()) {
+    const v = verlauf(trades, reihe, { bis });
+    const out = [];
+    for (let i = 1; i < v.length; i++) {
+      const a = v[i - 1]; const e = v[i];
+      const tage = tageZwischen(a.datum, e.datum) || 1;
+      let fluss = 0; let gew = 0;
+      for (const t of trades) {
+        if (!(t.datum > a.datum && t.datum <= e.datum)) continue;
+        let f = 0;
+        if (t.typ === 'kauf' && !t.wiederanlage) f = -t.betrag;
+        else if (t.typ === 'verkauf') f = -t.betrag;
+        else if (t.typ === 'dividende') f = -t.betrag;
+        else if (t.typ === 'einlieferung' || t.typ === 'auslieferung') continue;
+        fluss += f; gew += f * (tage - tageZwischen(a.datum, t.datum)) / tage;
+      }
+      const basis = a.wert + gew;
+      if (basis > 1) out.push({ monat: e.datum.slice(0, 7), r: (e.wert - a.wert - fluss) / basis });
+    }
+    const jahre = {};
+    for (const m of out) { const y = m.monat.slice(0, 4); jahre[y] = (jahre[y] ?? 1) * (1 + m.r); }
+    for (const y of Object.keys(jahre)) jahre[y] -= 1;
+    return { monate: out, jahre };
+  }
+
+  // ------------------------------------------------------------------
+  // Budget
+  // ------------------------------------------------------------------
+  function passt(regel, b) {
+    if (regel.richtung === 'ein' && b.betrag < 0) return false;
+    if (regel.richtung === 'aus' && b.betrag > 0) return false;
+    if (regel.monate && regel.monate.length && !regel.monate.includes(+b.datum.slice(5, 7))) return false;
+    if (regel.konto && regel.konto !== b.konto) return false;
+    const feld = (regel.feld === 'empfaenger' ? b.empfaenger : (b.empfaenger + ' ' + b.text) || '').toLowerCase();
+    const voll = (b.empfaenger + ' ' + b.text).toLowerCase();
+    if (regel.ohne && regel.ohne.split('|').some((w) => w && voll.includes(w.toLowerCase().trim()))) return false;
+    // "Apple Pay" ist nur Zahlungsart
+    const f2 = feld.replace(/apple pay/g, '');
+    return String(regel.muster || '').split('|').map((w) => w.trim().toLowerCase()).filter(Boolean).some((w) => f2.includes(w));
+  }
+
+  // Kreditkarten: Girokonto-Abbuchung ↔ Abrechnung
+  function kartenAbgleich(bestand) {
+    const zuordnung = {}; // Giro-Buchungs-ID -> karten-index
+    const giro = bestand.buchungen.filter((b) => (bestand.konten.find((k) => k.ordner === b.ordner) || {}).typ === 'giro');
+    const fehlend = [];
+    bestand.karten.forEach((k, i) => {
+      const betraege = k.name === 'Bank Norwegian' ? k.zahlungen.map((z) => ({ betrag: z.betrag, datum: z.datum })) : (k.gesamt ? [{ betrag: k.gesamt, datum: k.faellig || k.rechnungsdatum }] : []);
+      for (const z of betraege) {
+        const treffer = giro.find((b) => !zuordnung[b.id] && b.betrag < 0 && Math.abs(-b.betrag - z.betrag) < 0.005 && Math.abs(tageZwischen(b.datum, z.datum || b.datum)) <= 10 && /norwegian|amazon visa|kreditkarte|zinia|landesbank berlin/i.test(b.empfaenger + ' ' + b.text));
+        if (treffer) zuordnung[treffer.id] = i;
+      }
+    });
+    for (const b of giro) if (/norwegian|amazon visa/i.test(b.empfaenger) && b.betrag < 0 && zuordnung[b.id] == null) fehlend.push(b);
+    return { zuordnung, fehlend };
+  }
+
+  function kategorisiere(bestand) {
+    const { zuordnung, fehlend } = kartenAbgleich(bestand);
+    const kats = Object.fromEntries(bestand.kategorien.map((k) => [k.name, k]));
+    const out = [];
+    for (const b of bestand.buchungen) {
+      let kategorie = bestand.manuell.kategorie[b.id] || null; let quelle = kategorie ? 'manuell' : '';
+      if (!kategorie && zuordnung[b.id] != null) { kategorie = 'Kreditkartenausgleich (aufgeschlüsselt)'; quelle = 'Kartenabgleich'; }
+      if (!kategorie) {
+        const r = bestand.regeln.find((x) => passt(x, b));
+        if (r) { kategorie = r.kategorie; quelle = 'Regel'; }
+      }
+      if (!kategorie) { kategorie = b.betrag > 0 ? 'Sonstige Einnahmen' : 'Sonstiges'; quelle = 'Standard'; }
+      const k = kats[kategorie] || { art: b.betrag > 0 ? 'einnahme' : 'ausgabe' };
+      out.push({ ...b, kategorie, art: k.art, einmalig: !!k.einmalig, quelle });
+    }
+    return { buchungen: out, kartenFehlend: fehlend };
+  }
+
+  const quartal = (d) => `${d.slice(0, 4)} Q${Math.floor((+d.slice(5, 7) - 1) / 3) + 1}`;
+
+  function budget(kb, { stand } = {}) {
+    const jahre = [...new Set(kb.map((b) => b.datum.slice(0, 4)))].sort();
+    const letzterAuszug = stand || kb.reduce((m, b) => (b.datum > m ? b.datum : m), '');
+    const j = {};
+    for (const y of jahre) j[y] = { einnahmen: 0, ausgaben: 0, sparen: 0, ausgeklammert: 0, einmalig: 0, monate: 12 };
+    if (letzterAuszug) { const y = letzterAuszug.slice(0, 4); if (j[y]) j[y].monate = +letzterAuszug.slice(5, 7); }
+    const nachKat = {}; const nachKatQ = {}; const einnahmenQuelle = {}; const nichtGezaehlt = {}; const ausgabenQ = {};
+    for (const b of kb) {
+      const y = b.datum.slice(0, 4); const q = quartal(b.datum);
+      if (b.art === 'einnahme') { j[y].einnahmen += b.betrag; if (b.einmalig) j[y].einmalig += b.betrag; (einnahmenQuelle[b.kategorie] = einnahmenQuelle[b.kategorie] || {})[y] = (einnahmenQuelle[b.kategorie][y] || 0) + b.betrag; }
+      else if (b.art === 'ausgabe') {
+        j[y].ausgaben += -b.betrag;
+        (nachKat[b.kategorie] = nachKat[b.kategorie] || {})[y] = (nachKat[b.kategorie][y] || 0) - b.betrag;
+        (nachKatQ[b.kategorie] = nachKatQ[b.kategorie] || {})[q] = (nachKatQ[b.kategorie][q] || 0) - b.betrag;
+        ausgabenQ[q] = (ausgabenQ[q] || 0) - b.betrag;
+      } else if (b.art === 'sparen') j[y].sparen += -b.betrag;
+      else { j[y].ausgeklammert += b.betrag; const n = (nichtGezaehlt[b.kategorie] = nichtGezaehlt[b.kategorie] || { summe: 0, anzahl: 0 }); n.summe += b.betrag; n.anzahl++; }
+    }
+    for (const y of jahre) {
+      const x = j[y];
+      x.ueberschuss = x.einnahmen - x.ausgaben;
+      x.sparquote = x.einnahmen > 0 ? (x.einnahmen - x.ausgaben) / x.einnahmen : null;
+      const ohne = x.einnahmen - x.einmalig;
+      x.sparquoteOhneEinmal = ohne > 0 ? (ohne - x.ausgaben) / ohne : null;
+      x.ausgabenProMonat = x.ausgaben / x.monate;
+    }
+    return { jahre, j, nachKat, nachKatQ, einnahmenQuelle, nichtGezaehlt, ausgabenQ, letzterAuszug };
+  }
+
+  // ------------------------------------------------------------------
+  // Gesamtberechnung
+  // ------------------------------------------------------------------
+  function berechne(bestand, heute = heuteIso()) {
+    const ang = gleicheNaeherungenAn(bestand.trades, bestand.bestaende);
+    const trades = ang.trades;
+    const kl = kurse(bestand);
+    const reihe = kursreihe(bestand);
+    const konto = (o) => bestand.konten.find((k) => k.ordner === o) || { typ: 'depot', name: o, gruppe: o };
+    const depotTrades = trades.filter((t) => konto(t.ordner).typ === 'depot');
+    const kinderTrades = trades.filter((t) => konto(t.ordner).typ === 'kinder');
+    const fk = fifo(depotTrades, { kursliste: kl, reihe, heute, einstandManuell: bestand.manuell.einstand });
+    const depots = {};
+    for (const p of fk.positionen) { const g = konto(p.ordner).gruppe || p.ordner; (depots[g] = depots[g] || []).push(p); }
+    const depotSummen = Object.fromEntries(Object.entries(depots).map(([g, ps]) => [g, summiere(ps, heute)]));
+    const gesamt = summiere(fk.positionen, heute);
+    // je Wertpapier über alle Depots
+    const wp = {};
+    for (const p of fk.positionen) (wp[p.isin] = wp[p.isin] || []).push(p);
+    const wertpapiere = Object.entries(wp).map(([isin, ps]) => ({ isin, name: ps.sort((a, b) => b.name.length - a.name.length)[0].name, ...summiere(ps, heute), stueck: ps.reduce((s, p) => s + p.stueck, 0), kurs: ps[0].kurs, kursDatum: ps[0].kursDatum, kursQuelle: ps[0].kursQuelle, hebel: bestand.hebel.includes(isin), depots: ps.map((p) => konto(p.ordner).name) })).sort((a, b) => b.wert - a.wert);
+    // Kinder
+    const fKinder = fifo(kinderTrades, { kursliste: kl, reihe, heute });
+    const kinder = bestand.kinder.map((k) => {
+      const ps = fKinder.positionen.filter((p) => p.ordner === k.ordner && (!k.isin || p.isin === k.isin));
+      const s = summiere(ps, heute);
+      const ts = kinderTrades.filter((t) => t.ordner === k.ordner && (!k.isin || t.isin === k.isin));
+      const kaeufe = ts.filter((t) => t.typ === 'kauf');
+      const besonders = [];
+      for (const t of kaeufe) if (!t.sparplan) besonders.push(`Einzelkauf am ${t.datum}: ${(-t.betrag).toFixed(2).replace('.', ',')} €`);
+      return { ...k, ...s, positionen: ps, seit: kaeufe.length ? kaeufe.map((t) => t.datum).sort()[0] : null, raten: kaeufe.filter((t) => t.sparplan).length, anteile: ps.reduce((x, p) => x + p.stueck, 0), kurs: ps[0] ? ps[0].kurs : null, kursDatum: ps[0] ? ps[0].kursDatum : null, eingezahlt: s.nettoInvestiert, trades: ts, besonders, name2: ps[0] ? ps[0].name : '' };
+    });
+    const lk = luecken(bestand);
+    for (const k of kinder) for (const l of lk) if (l.ordner === k.ordner && (!k.isin || l.isin === k.isin) && l.art === 'Kauf/Rate fehlt') k.besonders.push('Nicht ausgeführte Rate: ' + l.text.split(' im ')[1]);
+    const kat = kategorisiere(bestand);
+    return {
+      heute, kurse: kl, reihe, trades, depotTrades, kinderTrades,
+      positionen: fk.positionen, verkaeufe: fk.verkaeufe, depots, depotSummen, gesamt, wertpapiere,
+      letzte12: letzte12(depotTrades, fk.verkaeufe, heute),
+      kinder, kinderVerkaeufe: fKinder.verkaeufe,
+      abgleich: abgleich(trades, bestand.bestaende),
+      luecken: lk,
+      hinweise: [...fk.hinweise, ...fKinder.hinweise, ...ang.hinweise],
+      buchungen: kat.buchungen, kartenFehlend: kat.kartenFehlend,
+      budget: budget(kat.buchungen),
+    };
+  }
+
+  return { neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen };
+});

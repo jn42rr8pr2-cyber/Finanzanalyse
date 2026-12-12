@@ -1,0 +1,162 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const { analysiere, zahl, isinGueltig } = require('../src/parser');
+const K = require('../src/kern');
+
+test('zahl', () => {
+  assert.strictEqual(zahl('1.234,56'), 1234.56);
+  assert.strictEqual(zahl('-12,30'), -12.3);
+  assert.strictEqual(zahl('12,30-'), -12.3);
+  assert.strictEqual(zahl('0,123456'), 0.123456);
+});
+
+test('ISIN-Prüfziffer', () => {
+  assert.ok(isinGueltig('IE00B4L5Y983'));
+  assert.ok(isinGueltig('US0378331005'));
+  assert.ok(!isinGueltig('IE00B4L5Y984'));
+});
+
+test('ING-Kontoauszug (Muster)', () => {
+  const r = analysiere([[
+    'ING-DiBa AG · Theodor-Heuss-Allee 2 · 60486 Frankfurt',
+    'Girokonto Nummer 1234567890',
+    'Kontoauszug November 2026',
+    'IBAN DE12 5001 0517 1234 5678 90',
+    'Buchung   Buchung / Verwendungszweck   Betrag (EUR)',
+    'Valuta',
+    'Alter Saldo   1.000,00 EUR',
+    '02.11.2026   Gutschrift Land Schleswig-Holstein   3.200,00',
+    '02.11.2026   Dienstbezuege 11/2026',
+    '03.11.2026   Lastschrift REWE Markt GmbH   -45,67',
+    '03.11.2026   NR XXXX 1234 KIEL KAUFUMSATZ',
+    '05.11.2026   Dauerauftrag/Terminueberw. Vermieter   -950,00',
+    'Neuer Saldo   3.204,33 EUR',
+  ]], 'ing.pdf');
+  assert.strictEqual(r.bank, 'ING');
+  assert.strictEqual(r.art, 'konto');
+  assert.strictEqual(r.konto, 'DE12500105171234567890');
+  assert.strictEqual(r.buchungen.length, 3);
+  assert.deepStrictEqual(r.buchungen.map((b) => b.betrag), [3200, -45.67, -950]);
+  assert.match(r.buchungen[0].text, /Dienstbezuege/);
+  assert.match(r.hinweise[0], /stimmt/);
+});
+
+test('Trade-Republic-Kontoauszug (Muster, Vorzeichen über Saldo)', () => {
+  const r = analysiere([[
+    'TRADE REPUBLIC BANK GMBH',
+    'KONTOAUSZUG   01 Nov. 2026 - 30 Nov. 2026',
+    'ANFANGSSALDO   500,00 €',
+    'DATUM   TYP   BESCHREIBUNG   ZAHLUNGSEINGANG   ZAHLUNGSAUSGANG   SALDO',
+    '01 Nov.   Zinszahlung   Your interest payment   1,25 €   501,25 €',
+    '2026',
+    '04 Nov.   Kartentransaktion   EDEKA Center   21,40 €   479,85 €',
+    '2026',
+    '10 Nov.   Überweisung   Einzahlung von Max   300,00 €   779,85 €',
+    '2026',
+    '15 Nov.   Handel   Savings plan execution IE00B4L5Y983 iShares Core MSCI World   100,00 €   679,85 €',
+    '2026',
+    'ENDSALDO   679,85 €',
+  ]], 'tr.pdf');
+  assert.strictEqual(r.bank, 'Trade Republic');
+  assert.strictEqual(r.art, 'konto');
+  assert.deepStrictEqual(r.buchungen.map((b) => b.betrag), [1.25, -21.4, 300, -100]);
+  assert.strictEqual(r.buchungen[1].datum, '2026-11-04');
+});
+
+test('Wertpapierabrechnung Kauf (ING-Muster)', () => {
+  const r = analysiere([[
+    'ING-DiBa AG',
+    'Wertpapierabrechnung Kauf',
+    'Ordernummer 12345678',
+    'ISIN (WKN)   IE00B4L5Y983 (A0RPWH)',
+    'Wertpapierbezeichnung   iShs Core MSCI World U.ETF Registered Shs USD (Acc) o.N.',
+    'Nominale Stück   10',
+    'Kurs   EUR 98,50',
+    'Handelsplatz   Xetra',
+    'Ausführungstag / -zeit   05.11.2026 um 09:04:11 Uhr',
+    'Kurswert   EUR 985,00',
+    'Provision   EUR 4,90',
+    'Endbetrag zu Ihren Lasten   EUR 989,90',
+  ]], 'kauf.pdf');
+  assert.strictEqual(r.art, 'wertpapier');
+  const t = r.trades[0];
+  assert.strictEqual(t.typ, 'kauf');
+  assert.strictEqual(t.isin, 'IE00B4L5Y983');
+  assert.strictEqual(t.stueck, 10);
+  assert.strictEqual(t.kurs, 98.5);
+  assert.strictEqual(t.betrag, -989.9);
+  assert.strictEqual(t.gebuehren, 4.9);
+  assert.strictEqual(t.datum, '2026-11-05');
+  assert.match(t.name, /MSCI World/);
+});
+
+test('Dividende (Trade-Republic-Muster)', () => {
+  const r = analysiere([[
+    'TRADE REPUBLIC BANK GMBH',
+    'DIVIDENDE',
+    'DATUM 15.11.2026',
+    'POSITION   ANZAHL   ERTRAG   BETRAG',
+    'Apple Inc. Registered Shares   12,5 Stk.   0,25 USD   2,95 EUR',
+    'ISIN: US0378331005',
+    'Quellensteuer   -0,44 EUR',
+    'GESAMT   2,51 EUR',
+  ]], 'div.pdf');
+  const t = r.trades[0];
+  assert.strictEqual(t.typ, 'dividende');
+  assert.strictEqual(t.isin, 'US0378331005');
+  assert.strictEqual(t.betrag, 2.51);
+  assert.strictEqual(t.steuern, 0.44);
+  assert.strictEqual(t.datum, '2026-11-15');
+});
+
+test('IZF', () => {
+  const z = K.izf([{ datum: '2025-01-01', betrag: -1000 }, { datum: '2026-01-01', betrag: 1100 }]);
+  assert.ok(Math.abs(z - 0.1) < 0.001);
+});
+
+test('FIFO: Kauf, Teilverkauf, Dividende, Wiederanlage', () => {
+  const tr = [
+    { ordner: 'D', datum: '2025-01-01', typ: 'kauf', isin: 'X', stueck: 10, betrag: -1000 },
+    { ordner: 'D', datum: '2025-02-01', typ: 'kauf', isin: 'X', stueck: 10, betrag: -1200 },
+    { ordner: 'D', datum: '2025-06-01', typ: 'verkauf', isin: 'X', stueck: 12, betrag: 1500 },
+    { ordner: 'D', datum: '2025-07-01', typ: 'dividende', isin: 'X', betrag: 20 },
+    { ordner: 'D', datum: '2025-07-01', typ: 'kauf', isin: 'X', stueck: 0.2, betrag: -20, wiederanlage: true },
+  ];
+  const { positionen, verkaeufe } = K.fifo(tr, { kursliste: { X: { kurs: 130, datum: '2026-01-01' } }, heute: '2026-01-01' });
+  const p = positionen[0];
+  assert.ok(Math.abs(p.stueck - 8.2) < 1e-9);
+  assert.strictEqual(K.r2(p.einstand), 980); // 8 × 120 + 20
+  assert.strictEqual(K.r2(verkaeufe[0].gewinn), 260); // 1500 − (1000 + 2 × 120)
+  assert.strictEqual(K.r2(p.nettoInvestiert), 700); // 2200 − 1500, ohne Wiederanlage
+  assert.strictEqual(K.r2(p.wert), 1066);
+  assert.ok(p.izf > 0);
+});
+
+test('Budget-Regeln: Januar-Bargeld ist Schulfahrt, Gehalt erkannt', () => {
+  const regel = K.REGELN.find((r) => r.monate && r.monate.includes(1));
+  assert.ok(regel, 'Regel für Januar-Barabhebungen vorhanden');
+  const geh = K.REGELN.find((r) => r.kategorie === 'Gehalt');
+  assert.ok(K.passt(geh, { datum: '2026-03-01', betrag: 3000, empfaenger: 'Land SH', text: 'Bezuege 03/2026' }));
+  assert.ok(!K.passt(geh, { datum: '2026-03-01', betrag: -3000, empfaenger: 'Finanzministerium SH', text: '' }));
+});
+
+test('Import: gleiche Datei nur einmal', () => {
+  const b = K.neuerBestand();
+  const erg = { datei: 'a.pdf', ordner: 'ING Konto', hash: 'h1', bank: 'ING', art: 'konto', konto: 'DE1', zeitraum: { von: '2026-01-01', bis: '2026-01-31' },
+    buchungen: [{ datum: '2026-01-05', betrag: -10, empfaenger: 'REWE', text: 'Einkauf' }], trades: [], positionen: [], hinweise: [] };
+  K.uebernehme(b, [erg]);
+  K.uebernehme(b, [{ ...erg, datei: 'a (1).pdf' }]);
+  assert.strictEqual(b.buchungen.length, 1);
+});
+
+test('Unbekannter Ordner wird als Konto angelegt, Voreinstellungen ersetzen Regeln', () => {
+  const b = K.neuerBestand();
+  K.uebernehme(b, [{ datei: 'g.pdf', ordner: 'Giro', hash: 'h2', bank: 'ING', art: 'konto', konto: 'DE2', zeitraum: { von: '2026-02-01', bis: '2026-02-28' },
+    buchungen: [{ datum: '2026-02-03', betrag: 5, empfaenger: 'X', text: '' }], trades: [], positionen: [], hinweise: [] }]);
+  assert.strictEqual(b.konten.find((k) => k.ordner === 'Giro').typ, 'giro');
+  assert.strictEqual(b.buchungen.length, 1);
+  K.voreinstellungen(b, { art: 'finanzanalyse-voreinstellungen', konten: [{ ordner: 'Depot A', typ: 'depot' }], regeln: [{ muster: 'X', kategorie: 'Sonstiges' }] });
+  assert.deepStrictEqual(b.konten.map((k) => k.ordner), ['Depot A', 'Giro']);
+  assert.strictEqual(b.regeln.length, 1);
+  assert.throws(() => K.voreinstellungen(b, { foo: 1 }));
+});
