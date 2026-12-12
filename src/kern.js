@@ -578,9 +578,23 @@
   // ------------------------------------------------------------------
   // Gesamtberechnung
   // ------------------------------------------------------------------
+  // Wiederanlage ohne eigene Ertragsabrechnung (z. B. ING „Kauf aus Wiederanlage“):
+  // die Ausschüttung ergibt sich aus dem Kaufbetrag → Dividende + Kauf ohne eigenes Geld.
+  function mitImplizitenDividenden(trades) {
+    const div = trades.filter((t) => t.typ === 'dividende');
+    const extra = [];
+    for (const t of trades) {
+      if (t.typ !== 'kauf' || !t.wiederanlage) continue;
+      const kosten = -(t.betrag || 0);
+      const da = div.some((d) => d.ordner === t.ordner && d.isin === t.isin && Math.abs(tageZwischen(d.datum, t.datum)) <= 14 && d.betrag >= kosten * 0.9);
+      if (!da && kosten > 0) extra.push({ ...t, id: (t.id || '') + '-div', typ: 'dividende', betrag: kosten, stueck: 0, kurs: null, gebuehren: 0, steuern: 0, wiederanlage: false, implizit: true, quelle: 'aus Wiederanlage' });
+    }
+    return extra.length ? [...trades, ...extra] : trades;
+  }
+
   function berechne(bestand, heute = heuteIso()) {
     const ang = gleicheNaeherungenAn(bestand.trades, bestand.bestaende);
-    const trades = ang.trades;
+    const trades = mitImplizitenDividenden(ang.trades);
     const kl = kurse(bestand);
     const reihe = kursreihe(bestand);
     const konto = (o) => bestand.konten.find((k) => k.ordner === o) || { typ: 'depot', name: o, gruppe: o };

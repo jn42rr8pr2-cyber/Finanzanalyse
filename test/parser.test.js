@@ -200,3 +200,18 @@ test('Kinder: ISIN-Zuordnung nimmt Wertpapiere aus dem Depot, auch bei anderem O
   assert.deepStrictEqual(R.kinder.map((k) => k.eingezahlt), [10, 10]);
   assert.deepStrictEqual(R.depotTrades.map((t) => t.isin), ['FR0010755611']);
 });
+
+test('Wiederanlage ohne Ertragsabrechnung ergibt Dividende, Gesamtgewinn bleibt stimmig', () => {
+  const b = K.neuerBestand();
+  b.trades.push(
+    { ordner: 'ING Depot', isin: 'IE00B3RBWM25', datum: '2025-01-02', typ: 'kauf', stueck: 10, kurs: 100, betrag: -1000 },
+    { ordner: 'ING Depot', isin: 'IE00B3RBWM25', datum: '2025-04-03', typ: 'kauf', stueck: 0.5, kurs: 110, betrag: -55, wiederanlage: true });
+  b.kurse = { IE00B3RBWM25: { kurs: 120, datum: '2025-12-31' } };
+  const R = K.berechne(b, '2025-12-31');
+  const g = R.gesamt;
+  assert.strictEqual(K.r2(g.dividenden), 55);
+  assert.strictEqual(K.r2(g.dividendenAusgezahlt), 0);
+  assert.strictEqual(K.r2(g.nettoInvestiert), 1000);
+  assert.strictEqual(K.r2(g.gesamtgewinn), 260); // 1260 − 1000
+  assert.strictEqual(R.letzte12.dividenden, 55);
+});

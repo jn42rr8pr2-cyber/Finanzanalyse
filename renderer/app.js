@@ -147,7 +147,7 @@ function renderDepot() {
   </div>
   <div class="kpis">
     ${kpi('Realisiert (12 M)', eur(l.realisiert, true), 'seit Beginn ' + eur(g.realisiert, true), vz(l.realisiert))}
-    ${kpi('Dividenden (12 M)', eur(l.dividenden, true), 'seit Beginn ' + eur(g.dividenden, true))}
+    ${kpi('Dividenden (12 M)', eur(l.dividenden, true), 'seit Beginn ' + eur(g.dividenden, true) + (g.dividenden - g.dividendenAusgezahlt > 0.5 ? ' · davon wieder angelegt ' + eur(g.dividenden - g.dividendenAusgezahlt, true) : ''))}
     ${kpi('Gebühren (12 M)', eur(l.gebuehren, true), 'seit Beginn ' + eur(g.gebuehren, true))}
     ${kpi('Netto neu angelegt (12 M)', eur(l.nettoNeu, true), 'seit Beginn ' + eur(g.nettoInvestiert, true))}
   </div>`;
@@ -211,10 +211,11 @@ function renderDepot() {
     }
     const ml = Object.keys(monate).sort().slice(-36);
     Charts.balken($('chKaeufe'), { labels: ml.map((m) => m.slice(5) + '/' + m.slice(2, 4)), serien: gr.map((x) => ({ name: x, farbe: farbe[x], werte: ml.map((m) => monate[m][x] || 0) })), gestapelt: true, format: (v, k) => (k ? eurK(v) : eur(v, true)), tipLabel: (i) => ml[i] });
-    const dq = {};
-    for (const t of R.depotTrades) if (t.typ === 'dividende') { const q = Kern.quartal(t.datum); dq[q] = (dq[q] || 0) + t.betrag; }
+    const dq = {}; const dw = {};
+    for (const t of R.depotTrades) if (t.typ === 'dividende') { const q = Kern.quartal(t.datum); dq[q] = dq[q] || 0; dw[q] = dw[q] || 0; if (t.implizit) dw[q] += t.betrag; else dq[q] += t.betrag; }
+    for (const t of R.depotTrades) if (t.typ === 'kauf' && t.wiederanlage) { const q = Kern.quartal(t.datum); if (dq[q] != null && !R.depotTrades.some((d) => d.implizit && d.datum === t.datum && d.isin === t.isin)) { const w = Math.min(dq[q], -t.betrag); dq[q] -= w; dw[q] = (dw[q] || 0) + w; } }
     const ql = Object.keys(dq).sort();
-    if (ql.length) Charts.balken($('chDiv'), { labels: ql, serien: [{ name: 'Dividenden', farbe: 'var(--s3)', werte: ql.map((q) => dq[q]) }], format: (v) => eur(v, true) });
+    if (ql.length) Charts.balken($('chDiv'), { labels: ql, serien: [{ name: 'wieder angelegt', farbe: 'var(--s1)', werte: ql.map((q) => dw[q] || 0) }, { name: 'ausgezahlt', farbe: 'var(--s3)', werte: ql.map((q) => dq[q] || 0) }], gestapelt: true, format: (v) => eur(v, true) });
     else $('chDiv').innerHTML = '<p class="muted">Noch keine Ausschüttungen eingelesen.</p>';
   });
   return h;
