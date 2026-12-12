@@ -684,11 +684,16 @@
   // ------------------------------------------------------------------
   const FUELL = new Set(['UCITS', 'ETF', 'ACC', 'DIST', 'USD', 'EUR', 'ISHARES', 'ISHS', 'ISHSIII', 'VANGUARD', 'AMUNDI', 'L&G', 'LG', 'FUND', 'FONDS', 'CORE', 'ACCUMULATING', 'DISTRIBUTING', 'REGISTERED', 'SHARES', 'SHS', 'THE', 'AND', 'OF', 'INDEX', 'DR', 'C', 'D', 'O', 'N', 'ON', 'OF', 'U', 'PLC', 'II', 'III', 'IE', 'DE', 'FR']);
   const worte = (t) => new Set(String(t || '').toUpperCase().replace(/[^A-Z0-9-]+/g, ' ').split(' ').filter((w) => w.length > 1 && !FUELL.has(w)));
+  const TICKER = { IE00B4L5Y983: ['EUNL', 'IWDA', 'SWDA'], IE00B6R52259: ['IUSQ', 'SSAC', 'ISAC'], IE00B52SFT06: ['SXR4', 'CSUS'], IE00B3RBWM25: ['VGWL', 'VWRL'], IE00BK5BQT80: ['VWCE', 'VWRA'] };
   function holdingsFuer(bestand, isin, name) {
     const cfg = (bestand.lookthrough || {})[isin] || {};
     const alle = Object.entries(bestand.holdings || {});
     if (cfg.datei === '-') return null;
     if (cfg.datei && bestand.holdings[cfg.datei]) return cfg.datei;
+    // Börsenkürzel im Dateinamen (iShares: „EUNL_holdings.csv“) – aus den EODHD-Kürzeln oder bekannten Tickern
+    const ticker = new Set([...(TICKER[isin] || []), ...[((bestand.einst || {}).symbole || {})[isin]].filter(Boolean).map((x) => x.split('.')[0].toUpperCase())]);
+    const mitTicker = alle.filter(([, h]) => ticker.has(String(h.datei).split(/[_\s.-]/)[0].toUpperCase()));
+    if (mitTicker.length) return mitTicker.sort((a, b) => (b[1].stand || '').localeCompare(a[1].stand || '') || b[1].mtime - a[1].mtime)[0][0];
     const mitIsin = alle.filter(([, h]) => (h.isins || []).includes(isin)).sort((a, b) => (b[1].stand || '').localeCompare(a[1].stand || '') || b[1].mtime - a[1].mtime);
     if (mitIsin.length) return mitIsin[0][0];
     const w = worte(name);
@@ -704,6 +709,9 @@
     const titel = {}; const laender = {}; const sektoren = {}; const ohne = []; const zuordnung = [];
     let gesamt = 0; let aufgeschluesselt = 0; let exposure = 0;
     const add = (map, k, v, quelle) => { const e = map[k] = map[k] || { name: k, wert: 0, quellen: new Set() }; e.wert += v; if (quelle) e.quellen.add(quelle); };
+    // Fehlende Sektoren/Länder aus anderen Holdings-Dateien ergänzen (gleiche Firma)
+    const info = {};
+    for (const x of Object.values(bestand.holdings || {})) for (const b of x.positionen) { const k = H.schluessel(b); const i = info[k] = info[k] || {}; if (b.sektor && !i.sektor) i.sektor = b.sektor; if (b.land && !i.land) i.land = b.land; }
     const proIsin = {};
     for (const p of positionen) { if (p.wert > 0.5) { const x = proIsin[p.isin] = proIsin[p.isin] || { isin: p.isin, name: p.name, wert: 0 }; x.wert += p.wert; } }
     for (const p of Object.values(proIsin)) {
@@ -730,7 +738,8 @@
         const e = titel[k] = titel[k] || { name: b.name, wert: 0, quellen: new Set() };
         e.wert += v; e.quellen.add(p.name);
         if (b.name.length < e.name.length || e.name === e.name.toUpperCase()) e.name = b.name;
-        add(laender, H.landName(b.land), v); add(sektoren, H.sektorName(b.sektor), v);
+        const i = info[k] || {};
+        add(laender, H.landName(b.land || i.land), v); add(sektoren, H.sektorName(b.sektor || i.sektor), v);
       }
     }
     const liste = (m) => Object.values(m).map((e) => ({ name: e.name, wert: r2(e.wert), anteil: gesamt ? e.wert / gesamt : 0, quellen: e.quellen ? [...e.quellen] : [] })).sort((a, b) => b.wert - a.wert);
