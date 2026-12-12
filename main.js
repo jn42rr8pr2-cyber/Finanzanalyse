@@ -6,13 +6,29 @@ const crypto = require('crypto');
 const { pdfZeilen } = require('./src/pdftext');
 const { analysiere } = require('./src/parser');
 const H = require('./src/holdings');
-function xlsxZeilen(bytes) {
+// Alle Blätter einer Excel-Datei; das Blatt mit den Positionen zuerst
+function xlsxBlaetter(bytes) {
   const XLSX = require('xlsx');
   const wb = XLSX.read(bytes, { type: 'buffer' });
-  // Blatt mit den meisten Zeilen nehmen
-  let best = [];
-  for (const n of wb.SheetNames) { const z = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }); if (z.length > best.length) best = z; }
-  return best;
+  const blaetter = wb.SheetNames.map((n) => ({ name: n, zeilen: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }) }));
+  const rang = (b) => (/position|holding|bestand|zusammensetzung|composition|constituent/i.test(b.name) ? 0 : 1);
+  const titel = blaetter.length ? blaetter[0].zeilen.slice(0, 3).map((z) => z.filter(Boolean).join(' ')).join(' ') : '';
+  return { titel, blaetter: [...blaetter].sort((a, b) => rang(a) - rang(b) || b.zeilen.length - a.zeilen.length) };
+}
+function holdingsAuswerten(f, bytes, datei) {
+  const h = holdingsLesen(f, bytes, datei);
+  // Ohne Länderspalte: reine US-Fonds erkennen
+  if (h.positionen.every((p) => !p.land) && /\b(USA|S&P 500|US)\b/i.test(h.vorspann + ' ' + datei)) for (const p of h.positionen) p.land = 'USA';
+  return h;
+}
+function holdingsLesen(f, bytes, datei) {
+  if (/\.pdf$/i.test(f)) throw new Error('PDF wird nicht unterstützt. Bitte die Positionsliste als Excel oder CSV herunterladen (ein Verkaufsprospekt enthält keine Positionen).');
+  if (/\.csv$/i.test(f)) return H.auswerten(H.csvZeilen(bytes.toString('utf8')), datei);
+  const x = xlsxBlaetter(bytes); let fehler = null;
+  for (const b of x.blaetter) {
+    try { const h = H.auswerten(b.zeilen, datei); h.vorspann = (x.titel + ' \n ' + h.vorspann).slice(0, 400); return h; } catch (e) { fehler = fehler || e; }
+  }
+  throw fehler || new Error('Keine Tabelle gefunden');
 }
 
 let win;
@@ -118,8 +134,7 @@ async function lies(f, root) {
     const hash = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 16);
     let erg;
     if (/^holdings$/i.test(ordner)) {
-      const rows = /\.xlsx?$/i.test(f) ? xlsxZeilen(bytes) : H.csvZeilen(bytes.toString('utf8'));
-      try { erg = { art: 'holdings', bank: 'ETF-Anbieter', holdings: H.auswerten(rows, basis.datei), hinweise: [], buchungen: [], trades: [], positionen: [] }; }
+      try { erg = { art: 'holdings', bank: 'ETF-Anbieter', holdings: holdingsAuswerten(f, bytes, basis.datei), hinweise: [], buchungen: [], trades: [], positionen: [] }; }
       catch (e) { erg = { art: 'fehler', bank: '', hinweise: ['Holdings-Datei: ' + e.message], buchungen: [], trades: [], positionen: [] }; }
       erg.hinweise.push(...(erg.holdings ? [`${erg.holdings.positionen.length} Bestandteile erkannt`] : []));
     } else if (/\.csv$/i.test(f)) erg = analysiereCsv(bytes.toString('utf8'), basis.datei);
