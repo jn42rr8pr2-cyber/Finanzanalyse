@@ -52,8 +52,9 @@ async function einlesen(alles = false) {
   }
   $('btnEinlesen').disabled = true;
   try {
-    const r = await call('ordner-einlesen', B.ordner, B.bekannt, alles);
+    const r = await call('ordner-einlesen', B.ordner, Kern.bekannteDateien(B), alles);
     const bericht = Kern.uebernehme(B, r.ergebnisse);
+    B.leserVersion = Kern.LESER_VERSION;
     await speichern();
     neuRechnen();
     ui.tab = 'pruefung';

@@ -127,12 +127,33 @@
     if (bestand.holdings) delete bestand.holdings[h];
   }
 
+  // Leser-Version: bei Änderung der Holdings-Erkennung erhöhen
+  const LESER_VERSION = 3;
+  // Bekannte Dateien, die nicht erneut gelesen werden müssen: ohne früher nicht erkannte
+  // und – nach einem Update des Lesers – ohne Holdings-Dateien
+  function bekannteDateien(bestand) {
+    const raus = new Set();
+    for (const d of Object.values(bestand.dateien || {})) {
+      if (!d.pfad) continue;
+      if (d.art === 'fehler' || d.art === 'unbekannt') raus.add(d.pfad);
+      if (bestand.leserVersion !== LESER_VERSION && (d.art === 'holdings' || /[\\/]holdings[\\/]/i.test(d.pfad))) raus.add(d.pfad);
+    }
+    const b = {};
+    for (const [p, v] of Object.entries(bestand.bekannt || {})) if (!raus.has(p)) b[p] = v;
+    return b;
+  }
+
   // ergebnisse: [{hash, pfad, ordner, datei, mtime, size, bank, art, ...Parserausgabe}]
   function uebernehme(bestand, ergebnisse) {
     const bericht = { neu: [], duplikate: [], ersetzt: [], uebersprungen: [], fehler: [], buchungen: 0, trades: 0, bestaende: 0, naeherungErsetzt: 0 };
     for (const e of ergebnisse) {
       if (e.pfad) bestand.bekannt[e.pfad] = { mtime: e.mtime, size: e.size, hash: e.hash };
-      if (e.hash && bestand.dateien[e.hash]) { bericht.duplikate.push(e.datei); continue; }
+      if (e.hash && bestand.dateien[e.hash]) {
+        const alt = bestand.dateien[e.hash];
+        // Früher nicht erkannte Dateien und Holdings-Dateien mit neuem Leser ersetzen
+        if (alt.art === 'fehler' || alt.art === 'unbekannt' || e.art === 'holdings') { entferneDatei(bestand, e.hash); delete bestand.dateien[e.hash]; }
+        else { bericht.duplikate.push(e.datei); continue; }
+      }
       const meta = { pfad: e.pfad, ordner: e.ordner, datei: e.datei, mtime: e.mtime, bank: e.bank, art: e.art, konto: e.konto, zeitraum: e.zeitraum || null, korrektur: !!e.korrektur, hinweise: e.hinweise || [], saldoOk: e.saldoOk ?? null, importiert: heuteIso() };
       bestand.dateien[e.hash] = meta;
       if (e.art === 'fehler' || e.art === 'unbekannt') { bericht.fehler.push(e.datei); continue; }
@@ -858,5 +879,5 @@
     };
   }
 
-  return { neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto };
+  return { neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION };
 });
