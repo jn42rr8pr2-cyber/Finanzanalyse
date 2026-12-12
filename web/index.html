@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Keine Verbindungen nach außen: Daten bleiben auf dem Gerät -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'none'">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Finanzen">
+<meta name="theme-color" content="#0e6f66">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>Finanzanalyse</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="mobil.css">
+</head>
+<body class="mobil">
+<section id="tresor">
+  <img src="icon-180.png" alt="" width="72" height="72">
+  <h1>Finanzanalyse</h1>
+  <p class="muted small" id="tresorInfo">Öffne die Export-Datei (.fanx) aus iCloud Drive. Sie wird nur auf diesem Gerät entschlüsselt.</p>
+  <div id="schrittDatei"><label class="dateiknopf primary">Export-Datei wählen<input type="file" id="datei" hidden></label></div>
+  <form id="schrittPw" hidden>
+    <input type="password" id="pw" placeholder="Passwort" autocomplete="current-password">
+    <button class="primary" id="oeffnen" type="submit">Entsperren</button>
+    <button type="button" class="link" id="andere">Andere Datei wählen</button>
+  </form>
+  <p id="tresorFehler" class="neg small"></p>
+</section>
+<div id="appRahmen" hidden>
+<header>
+  <img src="icon-180.png" alt="">
+  <h1>Finanzanalyse</h1>
+  <span id="stand" class="muted small"></span>
+  <div class="spacer"></div>
+  <span id="fortschritt" class="muted small"></span>
+  <button id="btnKurse" hidden></button>
+  <button id="btnEinlesen" hidden></button>
+  <button id="btnSperren" title="Sperren">🔒</button>
+  <button id="btnTheme" title="Darstellung umschalten"></button>
+</header>
+<nav class="tabs" id="tabs">
+  <button data-tab="depot" class="active">Depot</button>
+  <button data-tab="look">Look-through</button>
+  <button data-tab="verkauf">Verkauf</button>
+  <button data-tab="kinder">Kinder</button>
+  <button data-tab="budget">Budget</button>
+  <button data-tab="buchungen">Buchungen</button>
+  <button data-tab="wp">Wertpapiere</button>
+</nav>
+<main id="main"></main>
+</div>
+<dialog id="dlg"><div id="dlgInhalt"></div><div class="dlgbtn" id="dlgBtn"></div></dialog>
+<div id="toast" hidden></div>
+<script src="tresor.js"></script>
+<script src="web.js"></script>
+</body>
+</html>

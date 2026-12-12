@@ -1,0 +1,55 @@
+// Verschlüsselter Export für die iPhone-Web-App.
+// AES-256-GCM, Schlüssel aus dem Passwort per PBKDF2-SHA-256 (600.000 Runden), Inhalt gzip-komprimiert.
+// Läuft im Browser (Electron-Fenster, Safari) und in Node ≥ 18.
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.Tresor = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  const RUNDEN = 600000;
+  const sub = () => globalThis.crypto.subtle;
+  const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+  const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+  async function strom(bytes, art, wie) {
+    const S = art === 'zu' ? CompressionStream : DecompressionStream;
+    const r = new Blob([bytes]).stream().pipeThrough(new S(wie));
+    return new Uint8Array(await new Response(r).arrayBuffer());
+  }
+  async function schluessel(pw, salt, runden) {
+    const k = await sub().importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+    return sub().deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: runden }, k, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+
+  async function verschluessele(obj, pw) {
+    if (!pw || pw.length < 8) throw new Error('Das Passwort braucht mindestens 8 Zeichen.');
+    let roh = new TextEncoder().encode(JSON.stringify(obj));
+    const gz = typeof CompressionStream !== 'undefined';
+    if (gz) roh = await strom(roh, 'zu', 'gzip');
+    const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const k = await schluessel(pw, salt, RUNDEN);
+    const ct = new Uint8Array(await sub().encrypt({ name: 'AES-GCM', iv }, k, roh));
+    return JSON.stringify({ art: 'finanzanalyse-export', version: 1, erstellt: new Date().toISOString(), kdf: 'PBKDF2-SHA256', runden: RUNDEN, gzip: gz, salt: b64(salt), iv: b64(iv), daten: b64(ct) });
+  }
+
+  async function entschluessele(text, pw) {
+    let h;
+    try { h = typeof text === 'string' ? JSON.parse(text) : text; } catch (e) { throw new Error('Keine Export-Datei der Finanzanalyse.'); }
+    if (!h || h.art !== 'finanzanalyse-export') throw new Error('Keine Export-Datei der Finanzanalyse.');
+    const k = await schluessel(pw, unb64(h.salt), h.runden || RUNDEN);
+    let roh;
+    try { roh = new Uint8Array(await sub().decrypt({ name: 'AES-GCM', iv: unb64(h.iv) }, k, unb64(h.daten))); }
+    catch (e) { throw new Error('Falsches Passwort oder beschädigte Datei.'); }
+    if (h.gzip) roh = await strom(roh, 'auf', 'gzip');
+    return { daten: JSON.parse(new TextDecoder().decode(roh)), erstellt: h.erstellt };
+  }
+
+  // Was in den Export kommt: Bestand ohne Importverwaltung und ohne Zugangsschlüssel
+  function exportInhalt(B) {
+    const d = { ...B, bekannt: {}, protokoll: [] };
+    d.einst = { ...(B.einst || {}), eodhdKey: '', online: false };
+    return d;
+  }
+
+  return { verschluessele, entschluessele, exportInhalt, RUNDEN };
+});

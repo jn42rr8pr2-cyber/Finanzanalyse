@@ -494,7 +494,7 @@ function renderEinst() {
     ${Object.keys(syms).length ? `<table class="katliste"><tr><th>ISIN</th><th>Kürzel bei EODHD</th></tr>${Object.entries(syms).map(([i, v]) => `<tr><td>${esc(i)}</td><td><input data-sym="${esc(i)}" value="${esc(v)}"></td></tr>`).join('')}</table><p class="small muted">Kürzel ändern, z. B. EUNL.XETRA statt EUNL.F. Leeren = neu suchen.</p>` : ''}`);
   h += karte('Hebel-ETFs', `<p><input id="hebel" value="${esc(B.hebel.join(', '))}" style="width:400px"> <span class="small muted">ISINs, die als Hebel-ETF markiert werden</span></p>`);
   h += karte('Daten', `<p>Alle Daten liegen nur auf diesem Rechner. Ins Internet geht das Programm nur für Kurse (siehe oben).</p>
-    <p><button id="sichern">Sicherung speichern …</button> <button id="laden">Sicherung laden …</button> <button id="datenordner">Datenordner zeigen</button> <button id="zuruecksetzen">Eingelesene Daten löschen …</button></p>`);
+    <p><button id="iphoneExport" class="primary">Für iPhone exportieren …</button> <button id="sichern">Sicherung speichern …</button> <button id="laden">Sicherung laden …</button> <button id="datenordner">Datenordner zeigen</button> <button id="zuruecksetzen">Eingelesene Daten löschen …</button></p>`);
   return h;
 }
 
@@ -560,6 +560,19 @@ $('main').addEventListener('click', async (e) => {
   if (e.target.id === 'vorSpeichern') {
     const f = await call('sicherung-speichern', { art: 'finanzanalyse-voreinstellungen', version: 1, konten: B.konten, kinder: B.kinder, hebel: B.hebel, kategorien: B.kategorien, regeln: B.regeln }, 'Finanzanalyse-Voreinstellungen.json');
     if (f) toast('Gespeichert: ' + f);
+    return;
+  }
+  if (e.target.id === 'iphoneExport') {
+    const f = await dialog(`<h2>Export für das iPhone</h2><p class="small">Die Datei wird mit deinem Passwort verschlüsselt (AES-256). Leg sie in iCloud Drive und öffne sie in der Web-App auf dem iPhone. Ohne das Passwort ist sie nicht lesbar – es wird nirgends gespeichert.</p>
+      <p><label>Passwort <input type="password" name="pw1" autocomplete="new-password"></label></p><p><label>Wiederholen <input type="password" name="pw2" autocomplete="new-password"></label></p>`, [['Abbrechen', null], ['Exportieren', 'form', true]]);
+    if (!f) return;
+    if (f.pw1 !== f.pw2) return toast('Die Passwörter stimmen nicht überein.');
+    try {
+      toast('Verschlüssele …');
+      const text = await Tresor.verschluessele(Tresor.exportInhalt(B), f.pw1);
+      const pfad = await call('export-speichern', text, B.ordner);
+      if (pfad) toast('Gespeichert: ' + pfad);
+    } catch (err) { toast(err.message); }
     return;
   }
   if (e.target.id === 'sichern') { const f = await call('sicherung-speichern', B); if (f) toast('Gespeichert: ' + f); return; }

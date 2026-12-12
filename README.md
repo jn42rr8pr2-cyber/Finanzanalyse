@@ -9,3 +9,12 @@ Desktop-Programm (Windows/Mac) für Budget- und Depotanalyse aus den PDF-/CSV-Un
 Installer: unter Releases (bei jedem Push gebaut).
 
 Entwicklung: `npm install`, `npm start`, `npm test`.
+
+## iPhone (Web-App)
+
+Kostenlos und ohne App Store: https://jn42rr8pr2-cyber.github.io/Finanzanalyse/ in Safari öffnen → Teilen → „Zum Home-Bildschirm“.
+
+1. Desktop-App: Einstellungen › „Für iPhone exportieren …“, Passwort vergeben, Datei (`.fanx`) in iCloud Drive speichern.
+2. Web-App: „Export-Datei wählen“ → Datei aus iCloud Drive → Passwort.
+
+Die Datei ist mit AES-256-GCM verschlüsselt (Schlüssel per PBKDF2-SHA-256, 600.000 Runden). Entschlüsselt wird nur auf dem iPhone; die Web-App darf per Content-Security-Policy keine Verbindungen nach außen aufbauen. Das Passwort wird nicht gespeichert, die verschlüsselte Datei bleibt für den nächsten Start im Browser-Speicher. Auf dem iPhone wird nur angezeigt, nicht eingelesen oder bearbeitet.

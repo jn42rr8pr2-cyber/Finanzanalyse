@@ -78,6 +78,14 @@ handle('sicherung-speichern', async (d, name) => {
   fs.writeFileSync(r.filePath, JSON.stringify(d, null, 1));
   return r.filePath;
 });
+// Verschlüsselter Export für die iPhone-Web-App (Standard: iCloud Drive neben dem Finanzen-Ordner)
+handle('export-speichern', async (text, ordner) => {
+  const basis = ordner && fs.existsSync(path.dirname(ordner)) ? path.dirname(ordner) : app.getPath('documents');
+  const r = await dialog.showSaveDialog(win, { title: 'Export für das iPhone speichern', defaultPath: path.join(basis, 'Finanzanalyse-Export.fanx'), filters: [{ name: 'Finanzanalyse-Export', extensions: ['fanx'] }] });
+  if (r.canceled || !r.filePath) return null;
+  fs.writeFileSync(r.filePath, text);
+  return r.filePath;
+});
 handle('sicherung-laden', async (titel) => {
   const r = await dialog.showOpenDialog(win, { title: titel || 'Sicherung laden', properties: ['openFile'], filters: [{ name: 'Sicherung', extensions: ['json'] }] });
   if (r.canceled || !r.filePaths[0]) return null;
