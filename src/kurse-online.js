@@ -1,101 +1,70 @@
-// Kurse online: Börse Frankfurt (Deutsche Börse, Schlusskurse je Tag) und Kraken für Bitcoin.
-// Gesendet werden nur ISINs und Datumsbereiche – keine Beträge, Bestände oder Namen.
-const crypto = require('crypto');
-const md5 = (s) => crypto.createHash('md5').update(s).digest('hex');
-const pad = (n) => String(n).padStart(2, '0');
+// Kurse online über offizielle Schnittstellen:
+//  - EODHD (eigener Schlüssel; Schlusskurse Börse Frankfurt, sonst Xetra)
+//  - Kraken (öffentliche API) für Bitcoin in EUR
+// Gesendet werden nur ISINs/Kürzel und Datumsbereiche – keine Beträge, Bestände oder Namen.
+const TAG = 864e5;
+const BOERSEN = ['F', 'XETRA']; // Frankfurt zuerst, dann Xetra
+const quelleName = (sym) => (/\.F$/.test(sym) ? 'Börse Frankfurt' : /\.XETRA$/.test(sym) ? 'Xetra' : sym);
 
-const STARTSEITEN = ['https://live.deutsche-boerse.com/', 'https://www.boerse-frankfurt.de/'];
-const API_STANDARD = ['https://api.live.deutsche-boerse.com/v1/', 'https://api.boerse-frankfurt.de/v1/'];
-const BOERSEN = ['XFRA', 'XETR']; // Frankfurt zuerst, sonst Xetra (gleicher Betreiber)
-
-let zugang = null; // { salt, apis, origin }
-
-async function holeZugang(fetchFn) {
-  const fehler = [];
-  for (const start of STARTSEITEN) {
-    try {
-      const r = await fetchFn(start);
-      const html = await r.text();
-      const dateien = [...html.matchAll(/src="([^"]*main[^"]*\.js)"/g)].map((m) => m[1]);
-      for (const f of dateien) {
-        const js = await (await fetchFn(new URL(f, r.url || start).href)).text();
-        const salt = (js.match(/salt:"(\w+)"/) || [])[1];
-        if (!salt) continue;
-        const apis = [...new Set([...js.matchAll(/https:\/\/api[\w.-]*\/v1\//g)].map((m) => m[0]))];
-        return { salt, apis: [...new Set([...apis, ...API_STANDARD])], origin: new URL(r.url || start).origin };
-      }
-      fehler.push(start + ': Schlüssel nicht gefunden');
-    } catch (e) { fehler.push(start + ': ' + e.message); }
-  }
-  throw new Error('Börse Frankfurt nicht erreichbar (' + fehler.join('; ') + ')');
+async function json(fetchFn, url) {
+  const r = await fetchFn(url);
+  if (r.status === 401 || r.status === 403) throw Object.assign(new Error('Schlüssel ungültig oder Tarif reicht nicht (HTTP ' + r.status + ')'), { status: r.status });
+  if (r.status === 402 || r.status === 429) throw Object.assign(new Error('Tageslimit erreicht (HTTP ' + r.status + ')'), { status: r.status, limit: true });
+  if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status });
+  return r.json();
 }
 
-function kopfzeilen(url, salt, origin) {
-  const d = new Date();
-  const cd = d.toISOString();
-  return {
-    accept: 'application/json, text/plain, */*',
-    'client-date': cd,
-    'x-client-traceid': md5(cd + url + salt),
-    'x-security': md5(`${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}${pad(d.getHours())}${pad(d.getMinutes())}`),
-    origin, referer: origin + '/',
-  };
+// ISIN -> Kürzel wie "EUNL.F"
+async function eodhdSymbol(fetchFn, key, isin) {
+  const liste = await json(fetchFn, `https://eodhd.com/api/search/${isin}?api_token=${encodeURIComponent(key)}&fmt=json&limit=50`);
+  const passend = (Array.isArray(liste) ? liste : []).filter((x) => x.Code && x.Exchange && (!x.ISIN || x.ISIN === isin));
+  for (const b of BOERSEN) { const x = passend.find((y) => y.Exchange === b); if (x) return `${x.Code}.${x.Exchange}`; }
+  const eur = passend.find((y) => y.Currency === 'EUR');
+  if (eur) return `${eur.Code}.${eur.Exchange}`;
+  throw new Error('ISIN bei EODHD nicht gefunden');
 }
 
-async function frankfurtReihe(fetchFn, isin, von, bis) {
-  if (!zugang) zugang = await holeZugang(fetchFn);
-  const tage = Math.max(5, Math.ceil((Date.parse(bis) - Date.parse(von)) / 864e5) + 5);
-  let letzterFehler = '';
-  for (let versuch = 0; versuch < 2; versuch++) {
-    for (const api of zugang.apis) {
-      for (const mic of BOERSEN) {
-        try {
-          const punkte = [];
-          for (let offset = 0, seite = 0; seite < 30; seite++) {
-            const url = `${api}data/price_history?isin=${isin}&mic=${mic}&minDate=${von}&maxDate=${bis}&limit=${tage}&offset=${offset}&cleanSplit=false&cleanPayout=false&cleanSubscription=false`;
-            const r = await fetchFn(url, { headers: kopfzeilen(url, zugang.salt, zugang.origin) });
-            if (!r.ok) { letzterFehler = `HTTP ${r.status}`; break; }
-            const j = await r.json();
-            const daten = (j && j.data) || [];
-            for (const x of daten) { const k = +x.close; if (k > 0) punkte.push([String(x.date).slice(0, 10), k]); }
-            offset += daten.length;
-            if (!daten.length || !(j.totalCount > offset)) break;
-          }
-          if (punkte.length) { zugang.apis = [api, ...zugang.apis.filter((a) => a !== api)]; return { mic, punkte }; }
-          if (!letzterFehler) letzterFehler = 'keine Kurse';
-        } catch (e) { letzterFehler = e.message; }
-      }
-    }
-    zugang = await holeZugang(fetchFn); // Schlüssel evtl. gewechselt
+async function eodhdReihe(fetchFn, key, sym, von, bis) {
+  const url = (v) => `https://eodhd.com/api/eod/${encodeURIComponent(sym)}?api_token=${encodeURIComponent(key)}&fmt=json&period=d&from=${v}&to=${bis}`;
+  let daten;
+  try { daten = await json(fetchFn, url(von)); } catch (e) {
+    // kostenloser Tarif: nur etwa ein Jahr Historie
+    if (e.limit || (e.status !== 403 && e.status !== 402)) throw e;
+    const einJahr = new Date(Date.parse(bis) - 360 * TAG).toISOString().slice(0, 10);
+    if (von >= einJahr) throw e;
+    daten = await json(fetchFn, url(einJahr));
   }
-  throw new Error(letzterFehler || 'keine Kurse');
+  const punkte = (Array.isArray(daten) ? daten : []).map((x) => [String(x.date).slice(0, 10), +x.close]).filter((p) => p[1] > 0);
+  if (!punkte.length) throw new Error('keine Kurse');
+  return punkte;
 }
 
 async function bitcoinReihe(fetchFn) {
-  const r = await fetchFn('https://api.kraken.com/0/public/OHLC?pair=XBTEUR&interval=1440');
-  const j = await r.json();
+  const j = await json(fetchFn, 'https://api.kraken.com/0/public/OHLC?pair=XBTEUR&interval=1440');
   if (j.error && j.error.length) throw new Error(j.error.join(', '));
   const reihe = Object.values(j.result || {}).find(Array.isArray) || [];
   const punkte = reihe.map((x) => [new Date(x[0] * 1000).toISOString().slice(0, 10), +x[4]]).filter((p) => p[1] > 0);
   if (!punkte.length) throw new Error('keine Kurse');
-  return { mic: 'Kraken', punkte };
+  return punkte;
 }
 
-// auftraege: [{isin, von}] ; Ergebnis: {kurse:{isin:{quelle, mic, punkte}}, fehler:{isin:text}}
-async function holeKurse(fetchFn, auftraege, bis, melde = () => {}) {
-  const kurse = {}; const fehler = {};
-  let i = 0;
+// auftraege: [{isin, von}], opt: {key, symbole:{isin:sym}}
+// Ergebnis: {kurse:{isin:{quelle, mic, punkte}}, fehler:{isin:text}, symbole:{isin:sym}}
+async function holeKurse(fetchFn, auftraege, bis, opt = {}, melde = () => {}) {
+  const kurse = {}; const fehler = {}; const symbole = { ...(opt.symbole || {}) };
+  let limit = false; let i = 0;
   for (const a of auftraege) {
     melde(++i, auftraege.length, a.isin);
     try {
-      if (a.isin === 'BTC') kurse.BTC = { quelle: 'Kraken (BTC/EUR)', ...(await bitcoinReihe(fetchFn)) };
-      else {
-        const r = await frankfurtReihe(fetchFn, a.isin, a.von, bis);
-        kurse[a.isin] = { quelle: r.mic === 'XFRA' ? 'Börse Frankfurt' : 'Xetra', ...r };
-      }
-    } catch (e) { fehler[a.isin] = e.message; }
+      if (a.isin === 'BTC') { kurse.BTC = { quelle: 'Kraken (BTC/EUR)', mic: 'Kraken', punkte: await bitcoinReihe(fetchFn) }; continue; }
+      if (!opt.key) throw new Error('Kein EODHD-Schlüssel eingetragen (Einstellungen › Kurse online)');
+      if (limit) throw new Error('Tageslimit erreicht, morgen erneut');
+      if (!symbole[a.isin]) symbole[a.isin] = await eodhdSymbol(fetchFn, opt.key, a.isin);
+      const sym = symbole[a.isin];
+      kurse[a.isin] = { quelle: quelleName(sym), mic: sym, punkte: await eodhdReihe(fetchFn, opt.key, sym, a.von, bis) };
+    } catch (e) { if (e.limit) limit = true; fehler[a.isin] = e.message; }
   }
-  return { kurse, fehler };
+  return { kurse, fehler, symbole };
 }
 
-module.exports = { holeKurse, kopfzeilen, md5 };
+module.exports = { holeKurse };

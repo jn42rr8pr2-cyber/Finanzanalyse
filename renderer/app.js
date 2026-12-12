@@ -71,7 +71,8 @@ async function kurseHolen(still = false) {
   if (!auftraege.length) { if (!still) toast('Kurse sind aktuell.'); return; }
   $('btnKurse').disabled = true;
   try {
-    const erg = await call('kurse-online', auftraege, heute);
+    const erg = await call('kurse-online', auftraege, heute, { key: B.einst.eodhdKey || '', symbole: B.einst.symbole || {} });
+    B.einst.symbole = { ...(B.einst.symbole || {}), ...(erg.symbole || {}) };
     Kern.uebernehmeKurse(B, erg);
     geaendert(); render();
     const nOk = Object.keys(erg.kurse).length; const nF = Object.keys(erg.fehler).length;
@@ -152,7 +153,7 @@ function renderDepot() {
   </div>`;
   h += `<div class="grid2">
     ${karte('Aufteilung nach Depot', `<div class="donutwrap"><div id="chRing"></div><table>${gruppen.map((x) => `<tr><td><span class="dot" style="background:${farbe[x]}"></span>${esc(x)}</td><td class="num">${eur(R.depotSummen[x].wert, true)}</td><td class="num">${pct(R.depotSummen[x].wert / g.wert)}</td></tr>`).join('')}</table></div>`)}
-    ${karte('Kurse', `<table><tr><th>Wertpapier</th><th class="num">Kurs</th><th>Stand</th><th>Quelle</th></tr>${R.wertpapiere.map((w) => `<tr><td>${esc(w.name)}</td><td class="num">${eur(w.kurs)}</td><td>${dat(w.kursDatum)}</td><td class="small muted">${esc(w.kursQuelle)}</td></tr>`).join('')}</table><p class="small muted">Schlusskurse der Börse Frankfurt (sonst Xetra), Bitcoin über Kraken. ${B.kurseOnline ? 'Zuletzt abgerufen: ' + new Date(B.kurseOnline.stand).toLocaleString('de-DE') + '.' : 'Noch nicht abgerufen.'} Fehlt ein aktueller Kurs, bleibt der letzte bekannte stehen; von Hand setzen unter „Wertpapier-Buchungen“.</p>`)}
+    ${karte('Kurse', `<table><tr><th>Wertpapier</th><th class="num">Kurs</th><th>Stand</th><th>Quelle</th></tr>${R.wertpapiere.map((w) => `<tr><td>${esc(w.name)}</td><td class="num">${eur(w.kurs)}</td><td>${dat(w.kursDatum)}</td><td class="small muted">${esc(w.kursQuelle)}</td></tr>`).join('')}</table><p class="small muted">Schlusskurse der Börse Frankfurt (sonst Xetra) über EODHD, Bitcoin über Kraken. ${B.kurseOnline ? 'Zuletzt abgerufen: ' + new Date(B.kurseOnline.stand).toLocaleString('de-DE') + '.' : 'Noch nicht abgerufen.'} Fehlt ein aktueller Kurs, bleibt der letzte bekannte stehen; von Hand setzen unter „Wertpapier-Buchungen“.</p>`)}
   </div>`;
   const zeile = (name, s) => `<tr><td>${esc(name)}</td><td class="num">${eur(s.wert, true)}</td><td class="num">${eur(s.einstand, true)}</td><td class="num ${vz(s.kursgewinn)}">${eur(s.kursgewinn, true)}</td><td class="num ${vz(s.kursgewinn)}">${pct(s.kursgewinnPct)}</td><td class="num ${vz(s.realisiert)}">${eur(s.realisiert, true)}</td><td class="num">${eur(s.dividenden, true)}</td><td class="num ${vz(s.gesamtgewinn)}">${eur(s.gesamtgewinn, true)}</td><td class="num">${pct(s.izf)}</td></tr>`;
   h += karte('Je Depot', `<table><tr><th>Depot</th><th class="num">Wert</th><th class="num">Einstand</th><th class="num">Kursgewinn</th><th class="num">%</th><th class="num">realisiert</th><th class="num">Dividenden</th><th class="num">Gesamtgewinn</th><th class="num">IZF</th></tr>
@@ -373,8 +374,11 @@ function renderEinst() {
   h += karte('Kinder', `<table class="katliste"><tr><th>Name</th><th>Unterordner</th><th>ISIN (leer = ganzes Depot)</th></tr>${B.kinder.map((k, i) => `<tr><td><input data-kindcfg="${i}" data-f="name" value="${esc(k.name)}"></td><td><input data-kindcfg="${i}" data-f="ordner" value="${esc(k.ordner)}"></td><td><input data-kindcfg="${i}" data-f="isin" value="${esc(k.isin)}"></td><td><button class="mini" data-kindweg="${i}">✕</button></td></tr>`).join('')}</table><p><button id="kindNeu">Kind hinzufügen</button></p>`);
   h += karte('Voreinstellungen', `<p>Konten, Kinder, Kategorien und Regeln als Datei laden oder speichern (z. B. für einen zweiten Rechner). Eingelesene Daten bleiben unverändert.</p>
     <p><button id="vorLaden">Voreinstellungen laden …</button> <button id="vorSpeichern">Voreinstellungen speichern …</button></p>`);
-  h += karte('Kurse online', `<p><label><input type="checkbox" id="onlineKurse" ${B.einst.online !== false ? 'checked' : ''}> Kurse beim Start und per Knopf online abrufen</label></p>
-    <p class="small muted">Abgefragt werden nur ISINs bei der Börse Frankfurt (Deutsche Börse) und der Bitcoin-Kurs bei Kraken. Beträge, Bestände und Namen verlassen den Rechner nicht.</p>`);
+  const syms = B.einst.symbole || {};
+  h += karte('Kurse online', `<p><label><input type="checkbox" id="onlineKurse" ${B.einst.online !== false ? 'checked' : ''}> Kurse beim Start (einmal am Tag) und per Knopf abrufen</label></p>
+    <p>EODHD-Schlüssel: <input id="eodhdKey" type="password" value="${esc(B.einst.eodhdKey || '')}" style="width:280px" placeholder="API-Token von eodhd.com"></p>
+    <p class="small muted">Kostenlos anlegen auf eodhd.com (Registrieren › Dashboard › API-Token). Der kostenlose Tarif erlaubt 20 Abrufe am Tag und etwa ein Jahr Kursverlauf. Kurse kommen von der Börse Frankfurt, sonst von Xetra. Bitcoin kommt ohne Schlüssel von Kraken. Gesendet werden nur ISINs bzw. Kürzel, keine Beträge oder Bestände.</p>
+    ${Object.keys(syms).length ? `<table class="katliste"><tr><th>ISIN</th><th>Kürzel bei EODHD</th></tr>${Object.entries(syms).map(([i, v]) => `<tr><td>${esc(i)}</td><td><input data-sym="${esc(i)}" value="${esc(v)}"></td></tr>`).join('')}</table><p class="small muted">Kürzel ändern, z. B. EUNL.XETRA statt EUNL.F. Leeren = neu suchen.</p>` : ''}`);
   h += karte('Hebel-ETFs', `<p><input id="hebel" value="${esc(B.hebel.join(', '))}" style="width:400px"> <span class="small muted">ISINs, die als Hebel-ETF markiert werden</span></p>`);
   h += karte('Daten', `<p>Alle Daten liegen nur auf diesem Rechner. Ins Internet geht das Programm nur für Kurse (siehe oben).</p>
     <p><button id="sichern">Sicherung speichern …</button> <button id="laden">Sicherung laden …</button> <button id="datenordner">Datenordner zeigen</button> <button id="zuruecksetzen">Eingelesene Daten löschen …</button></p>`);
@@ -457,6 +461,8 @@ $('main').addEventListener('change', (e) => {
   const d = e.target.dataset; const v = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
   if (d.kat) { B.manuell.kategorie[d.kat] = v; geaendert(); return render(); }
   if (d.aus) { ui.depotAus[d.aus] = !v; return render(); }
+  if (e.target.id === 'eodhdKey') { B.einst.eodhdKey = v.trim(); geaendert(false); kurseHolen(false); return; }
+  if (d.sym) { if (v.trim()) B.einst.symbole[d.sym] = v.trim(); else delete B.einst.symbole[d.sym]; if (B.online) delete B.online[d.sym]; geaendert(false); return; }
   if (e.target.id === 'onlineKurse') { B.einst.online = v; geaendert(false); if (v) kurseHolen(false); return; }
   if (e.target.id === 'zrMonat') { ui.depotZeitraum = v || 'alles'; return render(); }
   if (e.target.id === 'budgetAb') { B.budgetAb = v; geaendert(false); return render(); }
@@ -489,7 +495,7 @@ window.addEventListener('resize', () => { clearTimeout(render.t); render.t = set
 
 function migriere(d) {
   const n = Kern.neuerBestand();
-  return { ...n, ...d, manuell: { ...n.manuell, ...(d.manuell || {}) }, einst: { ...n.einst, ...(d.einst || {}) } };
+  return { ...n, ...d, manuell: { ...n.manuell, ...(d.manuell || {}) }, einst: { ...n.einst, ...(d.einst || {}), symbole: { ...((d.einst || {}).symbole || {}) } } };
 }
 
 // ================= DARK MODE =================

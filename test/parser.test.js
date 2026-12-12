@@ -161,29 +161,30 @@ test('Unbekannter Ordner wird als Konto angelegt, Voreinstellungen ersetzen Rege
   assert.throws(() => K.voreinstellungen(b, { foo: 1 }));
 });
 
-test('Online-Kurse: Schlüssel aus Startseite, Frankfurt-Reihe, Bitcoin, Einpflegen', async () => {
-  const { holeKurse, md5 } = require('../src/kurse-online');
-  const antwort = (body, url, ok = true) => ({ ok, status: ok ? 200 : 404, url, text: async () => body, json: async () => JSON.parse(body) });
-  const fetchFn = async (url, opt = {}) => {
-    if (url === 'https://live.deutsche-boerse.com/') return antwort('<script src="main.abc123.js"></script>', url);
-    if (url.endsWith('main.abc123.js')) return antwort('x={salt:"geheim1",api:"https://api.live.deutsche-boerse.com/v1/"}', url);
-    if (url.includes('price_history')) {
-      const h = opt.headers;
-      assert.strictEqual(h['x-client-traceid'], md5(h['client-date'] + url + 'geheim1'));
-      if (url.includes('mic=XFRA')) return antwort(JSON.stringify({ data: [{ date: '2026-12-11', close: 101.5 }, { date: '2026-12-10', close: 100 }] }), url);
-    }
-    if (url.includes('kraken')) return antwort(JSON.stringify({ error: [], result: { XXBTZEUR: [[1765411200, '1', '1', '1', '85000.5', '1', '1', 1]], last: 1 } }), url);
-    return antwort('{}', url, false);
+test('Online-Kurse: EODHD (Frankfurt bevorzugt), Bitcoin über Kraken, Einpflegen', async () => {
+  const { holeKurse } = require('../src/kurse-online');
+  const antwort = (body, status = 200) => ({ ok: status === 200, status, json: async () => body });
+  const aufrufe = [];
+  const fetchFn = async (url) => {
+    aufrufe.push(url);
+    if (url.startsWith('https://eodhd.com/api/search/IE00B4L5Y983')) return antwort([{ Code: 'EUNL', Exchange: 'XETRA', ISIN: 'IE00B4L5Y983', Currency: 'EUR' }, { Code: 'EUNL', Exchange: 'F', ISIN: 'IE00B4L5Y983', Currency: 'EUR' }]);
+    if (url.startsWith('https://eodhd.com/api/eod/EUNL.F')) return url.includes('from=2020-01-01') ? antwort({}, 403) : antwort([{ date: '2026-12-10', close: 100 }, { date: '2026-12-11', close: 101.5 }]);
+    if (url.includes('kraken')) return antwort({ error: [], result: { XXBTZEUR: [[1765411200, '1', '1', '1', '85000.5', '1', '1', 1]], last: 1 } });
+    return antwort({}, 404);
   };
-  const erg = await holeKurse(fetchFn, [{ isin: 'IE00B4L5Y983', von: '2026-12-01' }, { isin: 'BTC', von: '2021-01-01' }], '2026-12-12');
+  const erg = await holeKurse(fetchFn, [{ isin: 'IE00B4L5Y983', von: '2020-01-01' }, { isin: 'BTC', von: '2021-01-01' }], '2026-12-12', { key: 'k' });
   assert.deepStrictEqual(erg.fehler, {});
+  assert.strictEqual(erg.symbole.IE00B4L5Y983, 'EUNL.F');
   assert.strictEqual(erg.kurse.IE00B4L5Y983.quelle, 'Börse Frankfurt');
+  assert.ok(aufrufe.some((u) => u.includes('from=2025-12-17')), 'Rückfall auf ein Jahr Historie');
   assert.strictEqual(erg.kurse.BTC.punkte[0][1], 85000.5);
+  const ohne = await holeKurse(fetchFn, [{ isin: 'IE00B4L5Y983', von: '2026-01-01' }], '2026-12-12', {});
+  assert.match(ohne.fehler.IE00B4L5Y983, /Schlüssel/);
   const b = K.neuerBestand();
   b.trades.push({ isin: 'IE00B4L5Y983', datum: '2026-01-05', typ: 'kauf', kurs: 90, stueck: 1, betrag: -90 });
-  K.uebernehmeKurse(b, erg);
+  K.uebernehmeKurse(b, erg, '2026-12-11T20:00:00Z');
   const k = K.kurse(b);
   assert.strictEqual(k.IE00B4L5Y983.kurs, 101.5);
-  assert.strictEqual(k.IE00B4L5Y983.datum, '2026-12-11');
   assert.deepStrictEqual(K.kursAuftraege(b, '2026-12-12').map((a) => a.von), ['2026-12-04']);
+  assert.deepStrictEqual(K.kursAuftraege(b, '2026-12-11'), []); // heute schon abgerufen
 });

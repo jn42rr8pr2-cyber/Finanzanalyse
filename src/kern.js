@@ -105,7 +105,7 @@
       kurse: {},        // isin -> {kurs, datum, quelle} (von Hand)
       online: {},       // isin -> {quelle, mic, punkte:[[datum, kurs]], stand}
       kurseOnline: null, // {stand, fehler}
-      einst: { online: true },
+      einst: { online: true, eodhdKey: '', symbole: {} },
       manuell: { kategorie: {}, einstand: {} }, // Buchungs-ID -> Kategorie; Trade-ID -> Einstand
       bekannt: {},      // pfad -> {mtime, size, hash}
       protokoll: [],
@@ -289,7 +289,7 @@
       const o = (bestand.online || {})[isin];
       const letzt = o && o.punkte && o.punkte.length ? o.punkte[o.punkte.length - 1][0] : null;
       let von = letzt ? new Date(Date.parse(letzt) - 7 * TAG).toISOString().slice(0, 10) : d;
-      if (letzt && letzt >= heute) continue;
+      if ((letzt && letzt >= heute) || (o && o.stand && o.stand.slice(0, 10) === heute)) continue;
       out.push({ isin, von });
     }
     return out;
