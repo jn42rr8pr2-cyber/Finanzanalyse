@@ -711,7 +711,12 @@
     const add = (map, k, v, quelle) => { const e = map[k] = map[k] || { name: k, wert: 0, quellen: new Set() }; e.wert += v; if (quelle) e.quellen.add(quelle); };
     // Fehlende Sektoren/Länder aus anderen Holdings-Dateien ergänzen (gleiche Firma)
     const info = {};
-    for (const x of Object.values(bestand.holdings || {})) for (const b of x.positionen) { const k = H.schluessel(b); const i = info[k] = info[k] || {}; if (b.sektor && !i.sektor) i.sektor = b.sektor; if (b.land && !i.land) i.land = b.land; }
+    const grob = (k) => { const w = k.split(' '); return w.length > 1 ? w[0] + ' ' + w[1].slice(0, 3) : w[0]; };
+    const info2 = {};
+    for (const x of Object.values(bestand.holdings || {})) for (const b of x.positionen) {
+      const k = H.schluessel(b);
+      for (const [m, key] of [[info, k], [info2, grob(k)]]) { const i = m[key] = m[key] || {}; if (b.sektor && !i.sektor) i.sektor = b.sektor; if (b.land && !i.land) i.land = b.land; }
+    }
     const proIsin = {};
     for (const p of positionen) { if (p.wert > 0.5) { const x = proIsin[p.isin] = proIsin[p.isin] || { isin: p.isin, name: p.name, wert: 0 }; x.wert += p.wert; } }
     for (const p of Object.values(proIsin)) {
@@ -738,7 +743,7 @@
         const e = titel[k] = titel[k] || { name: b.name, wert: 0, quellen: new Set() };
         e.wert += v; e.quellen.add(p.name);
         if (b.name.length < e.name.length || e.name === e.name.toUpperCase()) e.name = b.name;
-        const i = info[k] || {};
+        const i = { ...(info2[grob(k)] || {}), ...(info[k] || {}) };
         add(laender, H.landName(b.land || i.land), v); add(sektoren, H.sektorName(b.sektor || i.sektor), v);
       }
     }

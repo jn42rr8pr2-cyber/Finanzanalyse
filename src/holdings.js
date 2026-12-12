@@ -90,9 +90,11 @@ function auswerten(zeilen, dateiname = '') {
 // Namen über Anbieter hinweg vergleichbar machen
 function schluessel(p) {
   const n = String(p.name || '').toUpperCase()
-    .replace(/\b(USD|EUR|GBP|GBX|SEK|JPY|CHF|NOK|DKK|PLN|HKD|CNY|SGD|CAD|AUD|NZD|KRW|TWD|INR|BRL|ZAR|ILS)\s*[\d.,]+/g, ' ')
-    .replace(/&/g, ' AND ').replace(/[.,'"()\-/]/g, ' ')
-    .replace(/\b(INC|CORP|CORPO|CORPORATION|CO|COR|COMPANY|LTD|LIMITED|PLC|AG|SA|SE|NV|N V|ASA|AB|SPA|HOLDINGS?|HLDGS?|GROUP|GRP|CLASS [A-C]|CL [A-C]|REG|REGISTERED|SHS|ORD|COMMON|STOCK|COM|NPV|ADR|THE|A S|OYJ|KGAA|144A|PBC|\d+)\b/g, ' ')
+    .replace(/\b[A-Z]{3}\s?[\d]+(?:[.,]\d+)?\b/g, ' ')        // Nennwerte wie „USD 0.01“, „PHP10“
+    .replace(/\b[\d.]+P\b/g, ' ')                             // „5P“ (Pence)
+    .replace(/[&+]/g, ' AND ').replace(/[.,'"()\-/]/g, ' ')
+    .replace(/\b(INC|CORP|CORPO|CORPORATION|CO|COS|COR|COMPANY|LTD|LIMITED|PLC|AG|SA|SE|NV|ASA|AB|SPA|HOLDINGS?|HLDGS?|GROUP|GRP|GROEP|CLASS|CL|REG|REGISTERED|SHS|ORD|COMMON|STOCK|COM|NPV|ADR|THE|OYJ|KGAA|144A|PBC|NEW|TBK|BHD|SAB|CV|PJSC|DE|MASS|PCL|NPV)\b/g, ' ')
+    .replace(/\b[A-Z0-9]\b/g, ' ')                             // einzelne Buchstaben/Ziffern
     .replace(/\s+/g, ' ').trim();
   return n || p.isin || '';
 }
