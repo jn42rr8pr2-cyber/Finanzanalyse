@@ -106,6 +106,8 @@
       online: {},       // isin -> {quelle, mic, punkte:[[datum, kurs]], stand}
       kurseOnline: null, // {stand, fehler}
       einst: { online: true, eodhdKey: '', symbole: {} },
+      holdings: {},     // hash -> {datei, isins, stand, positionen:[{name, gewicht, land, sektor, isin}]}
+      lookthrough: {},  // ETF-ISIN -> {datei: hash, faktor}
       manuell: { kategorie: {}, einstand: {} }, // Buchungs-ID -> Kategorie; Trade-ID -> Einstand
       bekannt: {},      // pfad -> {mtime, size, hash}
       protokoll: [],
@@ -122,6 +124,7 @@
     bestand.trades = bestand.trades.filter((t) => t.datei !== h);
     bestand.bestaende = bestand.bestaende.filter((p) => p.datei !== h);
     bestand.karten = bestand.karten.filter((k) => k.datei !== h);
+    if (bestand.holdings) delete bestand.holdings[h];
   }
 
   // ergebnisse: [{hash, pfad, ordner, datei, mtime, size, bank, art, ...Parserausgabe}]
@@ -146,6 +149,12 @@
         if (korr) { meta.ersetztDurch = korr[0]; bericht.ersetzt.push(e.datei); continue; }
       }
       bericht.neu.push(e.datei);
+      if (e.art === 'holdings') {
+        bestand.holdings = bestand.holdings || {};
+        for (const [h, x] of Object.entries(bestand.holdings)) if (x.pfad === e.pfad) delete bestand.holdings[h];
+        if (e.holdings) bestand.holdings[e.hash] = { datei: e.datei, pfad: e.pfad, mtime: e.mtime, ...e.holdings };
+        continue;
+      }
       let konto = bestand.konten.find((k) => k.ordner === e.ordner);
       if (!konto && e.ordner) {
         konto = { ordner: e.ordner, name: e.ordner, typ: e.art === 'karte' ? 'karte' : (e.art === 'konto' && e.bank === 'ING') ? 'giro' : 'depot', inhaber: '', gruppe: e.ordner, auto: true };
@@ -294,6 +303,12 @@
     }
     return out;
   }
+  // Für welche ISINs Dividendendaten geholt werden (einmal pro Woche): alle mit Ausschüttungen
+  function dividendenAuftraege(bestand, heute = heuteIso()) {
+    const st = bestand.divDaten && bestand.divDaten.stand;
+    if (st && (Date.parse(heute) - Date.parse(st.slice(0, 10))) / TAG < 7) return [];
+    return [...new Set(bestand.trades.filter((t) => (t.typ === 'dividende' || (t.typ === 'kauf' && t.wiederanlage)) && t.isin && t.isin !== 'BTC').map((t) => t.isin))];
+  }
   // Online-Ergebnis einpflegen (Reihen zusammenführen)
   function uebernehmeKurse(bestand, erg, jetzt = new Date().toISOString()) {
     bestand.online = bestand.online || {};
@@ -303,6 +318,7 @@
       bestand.online[isin] = { quelle: v.quelle, mic: v.mic, punkte: [...m.entries()].sort((a, b) => a[0].localeCompare(b[0])), stand: jetzt };
     }
     bestand.kurseOnline = { stand: jetzt, fehler: erg.fehler || {} };
+    if (erg.dividenden && Object.keys(erg.dividenden).length) bestand.divDaten = { stand: jetzt, daten: { ...((bestand.divDaten && bestand.divDaten.daten) || {}), ...erg.dividenden } };
   }
   const kursAm = (reihe, isin, datum) => { const l = reihe[isin] || []; let k = null; for (const [d, v] of l) { if (d <= datum) k = v; else break; } return k ?? (l[0] ? l[0][1] : null); };
 
@@ -592,6 +608,182 @@
     return extra.length ? [...trades, ...extra] : trades;
   }
 
+  // Volatilität (annualisiert, aus Tagesrenditen) und maximaler Rückgang im Zeitfenster
+  function risiko(reihe, isin, heute = heuteIso(), tage = 365) {
+    const ab = new Date(Date.parse(heute) - tage * TAG).toISOString().slice(0, 10);
+    const pts = (reihe[isin] || []).filter(([d]) => d >= ab && d <= heute);
+    // je Tag nur ein Kurs (letzter)
+    const m = new Map(); for (const [d, k] of pts) m.set(d, k);
+    const l = [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    if (l.length < 30) return { vola: null, drawdown: null, n: l.length };
+    const r = []; for (let i = 1; i < l.length; i++) r.push(Math.log(l[i][1] / l[i - 1][1]));
+    const mw = r.reduce((a, b) => a + b, 0) / r.length;
+    const varianz = r.reduce((a, b) => a + (b - mw) ** 2, 0) / (r.length - 1);
+    const spanne = (Date.parse(l[l.length - 1][0]) - Date.parse(l[0][0])) / TAG || 1;
+    const proJahr = Math.min(365, (l.length - 1) / spanne * 365); // Handelstage (ETF ≈ 252, Bitcoin 365)
+    let hoch = l[0][1]; let dd = 0;
+    for (const [, k] of l) { hoch = Math.max(hoch, k); dd = Math.min(dd, k / hoch - 1); }
+    return { vola: Math.sqrt(varianz * proJahr), drawdown: dd, n: l.length };
+  }
+  function depotVola(monate) {
+    const r = monate.slice(-36).map((m) => m.r);
+    if (r.length < 6) return null;
+    const mw = r.reduce((a, b) => a + b, 0) / r.length;
+    return Math.sqrt(r.reduce((a, b) => a + (b - mw) ** 2, 0) / (r.length - 1) * 12);
+  }
+
+  // Dividendenkalender: erhaltene Ausschüttungen je Monat und Vorschau für 12 Monate.
+  // Vorschau: Termine/Beträge je Anteil aus EODHD (falls in EUR), sonst gleicher Monat des Vorjahres × heutiger Bestand / damaliger Bestand.
+  function dividendenKalender(trades, positionen, divDaten = {}, heute = heuteIso()) {
+    const monat = (d) => d.slice(0, 7);
+    const plusMonate = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCMonth(x.getUTCMonth() + n); return x.toISOString().slice(0, 10); };
+    const erhalten = {};
+    for (const t of trades) if (t.typ === 'dividende' && t.datum <= heute) erhalten[monat(t.datum)] = (erhalten[monat(t.datum)] || 0) + t.betrag;
+    const bestand = {}; const namen = {};
+    for (const p of positionen) { bestand[p.isin] = (bestand[p.isin] || 0) + p.stueck; namen[p.isin] = p.name; }
+    const stueckAm = (isin, datum) => trades.filter((t) => t.isin === isin && t.datum < datum).reduce((s, t) => s + (t.typ === 'kauf' || t.typ === 'einlieferung' ? (t.stueck || 0) : (t.typ === 'verkauf' || t.typ === 'entgelt' || t.typ === 'auslieferung') ? -(t.stueck || 0) : 0), 0);
+    const bis = plusMonate(heute, 12);
+    const vorschau = [];
+    for (const isin of Object.keys(bestand)) {
+      if (bestand[isin] < 1e-6) continue;
+      const ext = (divDaten[isin] || []).filter((d) => d.ex);
+      const extEur = ext.filter((d) => (d.waehrung || 'EUR') === 'EUR' && d.wert > 0);
+      // Rhythmus aus den letzten 15 Monaten
+      const ab = plusMonate(heute, -15);
+      const eigene = trades.filter((t) => t.typ === 'dividende' && t.isin === isin && t.datum >= ab && t.datum <= heute);
+      const basis = ext.length ? ext.filter((d) => d.ex >= ab && d.ex <= heute) : [];
+      if (basis.length) {
+        for (const d of basis) {
+          let datum = plusMonate(d.zahltag || d.ex, 12);
+          if (datum <= heute) datum = plusMonate(datum, 12);
+          if (datum > bis) continue;
+          let betrag = null; let wie = '';
+          if (extEur.includes(d)) { betrag = d.wert * bestand[isin]; wie = `${d.wert.toFixed(4).replace('.', ',')} € je Anteil (Vorjahr) × Bestand`; }
+          else {
+            const t = eigene.find((x) => Math.abs(tageZwischen(x.datum, d.zahltag || d.ex)) <= 20);
+            const st = t ? stueckAm(isin, t.datum) : 0;
+            if (t && st > 0) { betrag = t.betrag / st * bestand[isin]; wie = 'Vorjahresbetrag, auf heutigen Bestand hochgerechnet'; }
+          }
+          if (betrag) vorschau.push({ datum, isin, name: namen[isin], betrag: r2(betrag), wie, ex: plusMonate(d.ex, d.ex === datum ? 0 : 12) });
+        }
+      } else {
+        for (const t of eigene) {
+          let datum = plusMonate(t.datum, 12);
+          if (datum <= heute) datum = plusMonate(datum, 12);
+          const st = stueckAm(isin, t.datum);
+          if (datum <= bis && st > 0) vorschau.push({ datum, isin, name: namen[isin], betrag: r2(t.betrag / st * bestand[isin]), wie: 'Vorjahresbetrag, auf heutigen Bestand hochgerechnet' });
+        }
+      }
+    }
+    vorschau.sort((a, b) => a.datum.localeCompare(b.datum));
+    return { erhalten, vorschau, summeVorschau: r2(vorschau.reduce((s, v) => s + v.betrag, 0)) };
+  }
+
+  // ------------------------------------------------------------------
+  // Look-through: ETFs in ihre Bestandteile aufschlüsseln (nach Exposure)
+  // ------------------------------------------------------------------
+  const FUELL = new Set(['UCITS', 'ETF', 'ACC', 'DIST', 'USD', 'EUR', 'ISHARES', 'ISHS', 'ISHSIII', 'VANGUARD', 'AMUNDI', 'L&G', 'LG', 'FUND', 'FONDS', 'CORE', 'ACCUMULATING', 'DISTRIBUTING', 'REGISTERED', 'SHARES', 'SHS', 'THE', 'AND', 'OF', 'INDEX', 'DR', 'C', 'D', 'O', 'N', 'ON', 'OF', 'U', 'PLC', 'II', 'III', 'IE', 'DE', 'FR']);
+  const worte = (t) => new Set(String(t || '').toUpperCase().replace(/[^A-Z0-9-]+/g, ' ').split(' ').filter((w) => w.length > 1 && !FUELL.has(w)));
+  function holdingsFuer(bestand, isin, name) {
+    const cfg = (bestand.lookthrough || {})[isin] || {};
+    const alle = Object.entries(bestand.holdings || {});
+    if (cfg.datei === '-') return null;
+    if (cfg.datei && bestand.holdings[cfg.datei]) return cfg.datei;
+    const mitIsin = alle.filter(([, h]) => (h.isins || []).includes(isin)).sort((a, b) => (b[1].stand || '').localeCompare(a[1].stand || '') || b[1].mtime - a[1].mtime);
+    if (mitIsin.length) return mitIsin[0][0];
+    const w = worte(name);
+    let best = null; let bestScore = 1;
+    for (const [h, x] of alle) {
+      const v = worte(x.vorspann + ' ' + x.datei);
+      const score = [...w].filter((y) => v.has(y)).length;
+      if (score > bestScore || (score === bestScore && best && x.mtime > bestand.holdings[best].mtime)) { best = h; bestScore = score; }
+    }
+    return best;
+  }
+  function lookThrough(bestand, positionen, H) {
+    const titel = {}; const laender = {}; const sektoren = {}; const ohne = []; const zuordnung = [];
+    let gesamt = 0; let aufgeschluesselt = 0; let exposure = 0;
+    const add = (map, k, v, quelle) => { const e = map[k] = map[k] || { name: k, wert: 0, quellen: new Set() }; e.wert += v; if (quelle) e.quellen.add(quelle); };
+    const proIsin = {};
+    for (const p of positionen) { if (p.wert > 0.5) { const x = proIsin[p.isin] = proIsin[p.isin] || { isin: p.isin, name: p.name, wert: 0 }; x.wert += p.wert; } }
+    for (const p of Object.values(proIsin)) {
+      gesamt += p.wert;
+      const cfg = (bestand.lookthrough || {})[p.isin] || {};
+      const faktor = cfg.faktor || ((bestand.hebel || []).includes(p.isin) ? 2 : 1);
+      const h = p.isin === 'BTC' ? null : holdingsFuer(bestand, p.isin, p.name);
+      const hd = h && bestand.holdings[h];
+      zuordnung.push({ isin: p.isin, name: p.name, wert: p.wert, datei: h, dateiName: hd ? hd.datei : null, stand: hd ? hd.stand : null, faktor });
+      if (!hd) {
+        const art = p.isin === 'BTC' ? 'Kryptowährung' : 'ohne Aufschlüsselung';
+        add(titel, p.isin === 'BTC' ? 'Bitcoin' : p.name, p.wert * faktor, p.name); add(laender, art, p.wert * faktor); add(sektoren, art, p.wert * faktor);
+        exposure += p.wert * faktor;
+        if (p.isin !== 'BTC') ohne.push(p);
+        continue;
+      }
+      aufgeschluesselt += p.wert;
+      const summe = hd.positionen.reduce((x, y) => x + y.gewicht, 0) || 1;
+      for (const b of hd.positionen) {
+        const v = p.wert * faktor * b.gewicht / summe; // auf 100 % normiert
+        exposure += v;
+        if (b.bar) { add(laender, 'Bargeld/Derivate', v); add(sektoren, 'Bargeld/Derivate', v); continue; }
+        const k = H.schluessel(b);
+        const e = titel[k] = titel[k] || { name: b.name, wert: 0, quellen: new Set() };
+        e.wert += v; e.quellen.add(p.name);
+        if (b.name.length < e.name.length || e.name === e.name.toUpperCase()) e.name = b.name;
+        add(laender, H.landName(b.land), v); add(sektoren, H.sektorName(b.sektor), v);
+      }
+    }
+    const liste = (m) => Object.values(m).map((e) => ({ name: e.name, wert: r2(e.wert), anteil: gesamt ? e.wert / gesamt : 0, quellen: e.quellen ? [...e.quellen] : [] })).sort((a, b) => b.wert - a.wert);
+    return { gesamt: r2(gesamt), exposure: r2(exposure), abdeckung: gesamt ? aufgeschluesselt / gesamt : 0, titel: liste(titel), laender: liste(laender), sektoren: liste(sektoren), ohne, zuordnung };
+  }
+
+  // ------------------------------------------------------------------
+  // Verkaufsrechner (FIFO, Abgeltungsteuer bzw. private Veräußerung bei Krypto)
+  // ------------------------------------------------------------------
+  // opt: {kurs, gebuehr, pauschbetrag, kirchensteuer (0|8|9), teilfreistellung (0..1), krypto, steuersatz, heute}
+  function verkaufSimulieren(lots, stueck, opt) {
+    const heute = opt.heute || heuteIso();
+    let rest = Math.max(0, stueck); const verbraucht = [];
+    for (const l of lots) {
+      if (rest <= 1e-9) break;
+      const n = Math.min(rest, l.stueck); rest -= n;
+      const tage = tageZwischen(l.datum, heute);
+      verbraucht.push({ datum: l.datum, stueck: n, preis: l.preis, einstand: n * l.preis, erloes: n * opt.kurs, gewinn: n * (opt.kurs - l.preis), ueberEinJahr: tage > 365 });
+    }
+    const verkauft = stueck - rest;
+    const gebuehr = verkauft > 0 ? (opt.gebuehr || 0) : 0;
+    const erloes = verbraucht.reduce((x, l) => x + l.erloes, 0);
+    const einstand = verbraucht.reduce((x, l) => x + l.einstand, 0);
+    const gewinn = erloes - einstand - gebuehr;
+    let steuerpflichtig = 0; let steuer = 0; let erklaerung = '';
+    if (opt.krypto) {
+      const kurz = verbraucht.filter((l) => !l.ueberEinJahr).reduce((x, l) => x + l.gewinn, 0) - (gebuehr * (verbraucht.some((l) => !l.ueberEinJahr) ? 1 : 0));
+      steuerpflichtig = Math.max(0, kurz);
+      steuer = steuerpflichtig > 1000 ? steuerpflichtig * (opt.steuersatz || 0) * 1.055 : 0;
+      erklaerung = steuerpflichtig > 1000 ? 'Privates Veräußerungsgeschäft (Haltedauer unter 1 Jahr) mit persönlichem Steuersatz + Soli.' : (steuerpflichtig > 0 ? 'Gewinn unter der Freigrenze von 1.000 € im Jahr: steuerfrei (sofern keine weiteren privaten Veräußerungsgewinne).' : 'Haltedauer über 1 Jahr oder kein Gewinn: steuerfrei.');
+    } else {
+      const tf = opt.teilfreistellung || 0;
+      const basis = Math.max(0, gewinn * (1 - tf));
+      steuerpflichtig = Math.max(0, basis - Math.max(0, opt.pauschbetrag || 0));
+      const k = (opt.kirchensteuer || 0) / 100;
+      const kapest = k ? steuerpflichtig / (4 + k) : steuerpflichtig * 0.25;
+      steuer = kapest * 1.055 + kapest * k;
+      erklaerung = `Gewinn ${tf ? `abzüglich ${Math.round(tf * 100)} % Teilfreistellung ` : ''}und verbleibendem Sparer-Pauschbetrag; 25 % Kapitalertragsteuer + 5,5 % Soli${k ? ` + ${opt.kirchensteuer} % Kirchensteuer` : ''}.`;
+    }
+    return { stueck: verkauft, fehlt: rest, erloes: r2(erloes), gebuehr: r2(gebuehr), einstand: r2(einstand), gewinn: r2(gewinn), steuerpflichtig: r2(steuerpflichtig), steuer: r2(steuer), netto: r2(erloes - gebuehr - steuer), lots: verbraucht, erklaerung, pauschbetragVerbraucht: opt.krypto ? 0 : r2(Math.min(Math.max(0, opt.pauschbetrag || 0), Math.max(0, gewinn * (1 - (opt.teilfreistellung || 0))))) };
+  }
+  // Stückzahl für einen gewünschten Nettobetrag (nach Steuer und Gebühr)
+  function stueckFuerNetto(lots, netto, opt) {
+    const max = lots.reduce((x, l) => x + l.stueck, 0);
+    const alles = verkaufSimulieren(lots, max, opt);
+    if (netto >= alles.netto) return { ...alles, zuWenig: netto > alles.netto + 0.005 };
+    let lo = 0; let hi = max;
+    for (let i = 0; i < 80; i++) { const m = (lo + hi) / 2; if (verkaufSimulieren(lots, m, opt).netto < netto) lo = m; else hi = m; }
+    // auf ganze Tausendstel aufrunden (Bruchstücke sind bei Sparplan-ETFs üblich)
+    const st = Math.min(max, Math.ceil(hi * 1000 - 1e-6) / 1000);
+    return verkaufSimulieren(lots, st, opt);
+  }
+
   function berechne(bestand, heute = heuteIso()) {
     const ang = gleicheNaeherungenAn(bestand.trades, bestand.bestaende);
     const trades = mitImplizitenDividenden(ang.trades);
@@ -633,8 +825,13 @@
       for (const l of lk) if (l.art === 'Kauf/Rate fehlt' && orte.has(l.ordner + '|' + l.isin)) besonders.push('Nicht ausgeführte Rate: ' + l.text.split(' im ')[1]);
       return { ...k, ...s, positionen: ps, seit: kaeufe.length ? kaeufe.map((t) => t.datum).sort()[0] : null, raten: kaeufe.filter((t) => t.sparplan).length, anteile: ps.reduce((x, p) => x + p.stueck, 0), kurs: ps[0] ? ps[0].kurs : null, kursDatum: ps[0] ? ps[0].kursDatum : null, eingezahlt: s.nettoInvestiert, trades: ts, besonders, name2: ps[0] ? ps[0].name : '' };
     });
+    for (const w of wertpapiere) Object.assign(w, risiko(reihe, w.isin, heute));
+    for (const k of kinder) for (const p of k.positionen) Object.assign(p, risiko(reihe, p.isin, heute));
+    const mrDepot = monatsrenditen(depotTrades.filter((t) => t.isin !== 'BTC'), reihe, heute);
     const kat = kategorisiere(bestand);
     return {
+      risikoDepot: { vola: depotVola(mrDepot.monate) }, monatsrenditen: mrDepot,
+      dividendenKalender: dividendenKalender(depotTrades, fk.positionen, (bestand.divDaten && bestand.divDaten.daten) || {}, heute),
       heute, kurse: kl, reihe, trades, depotTrades, kinderTrades,
       positionen: fk.positionen, verkaeufe: fk.verkaeufe, depots, depotSummen, gesamt, wertpapiere,
       letzte12: letzte12(depotTrades, fk.verkaeufe, heute),
@@ -647,5 +844,5 @@
     };
   }
 
-  return { neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse };
+  return { neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto };
 });

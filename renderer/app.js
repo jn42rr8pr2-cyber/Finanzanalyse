@@ -2,6 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const call = window.api.call;
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const zahlDe = (t) => { const x = String(t || '').trim().replace(/\s|€/g, ''); return parseFloat(/,/.test(x) ? x.replace(/\./g, '').replace(',', '.') : x); };
 const nf2 = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const nf0 = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 0 });
 const eur = (x, kurz) => (x == null || !Number.isFinite(x) ? '–' : (kurz ? nf0.format(x) : nf2.format(x)) + ' €');
@@ -15,7 +16,7 @@ const GRAU = 'var(--s0)';
 
 let B = null;      // Bestand (gespeichert)
 let R = null;      // berechnete Sicht
-const ui = { tab: 'depot', depotZeitraum: 'alles', depotAus: {}, kind: 'alle', budgetJahr: null, filter: { text: '', kat: '', jahr: '', nurStandard: false }, wpFilter: '' };
+const ui = { lookKinder: false, vkModus: 'stueck', vkStueck: 0, vkNetto: 0, vkKurs: null, vkPos: '', kinderAna: { heat: true, look: true }, tab: 'depot', depotZeitraum: 'alles', depotAus: {}, kind: 'alle', budgetJahr: null, filter: { text: '', kat: '', jahr: '', nurStandard: false }, wpFilter: '' };
 
 function toast(t) { const el = $('toast'); el.textContent = t; el.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (el.hidden = true), 3500); }
 async function speichern() { await call('daten-speichern', B); }
@@ -68,10 +69,11 @@ async function kurseHolen(still = false) {
   if (!B.einst || B.einst.online === false) { if (!still) toast('Online-Kurse sind in den Einstellungen ausgeschaltet.'); return; }
   const heute = new Date().toISOString().slice(0, 10);
   const auftraege = Kern.kursAuftraege(B, heute);
-  if (!auftraege.length) { if (!still) toast('Kurse sind aktuell.'); return; }
+  const divAuftraege = B.einst.eodhdKey ? Kern.dividendenAuftraege(B, heute) : [];
+  if (!auftraege.length && !divAuftraege.length) { if (!still) toast('Kurse sind aktuell.'); return; }
   $('btnKurse').disabled = true;
   try {
-    const erg = await call('kurse-online', auftraege, heute, { key: B.einst.eodhdKey || '', symbole: B.einst.symbole || {} });
+    const erg = await call('kurse-online', auftraege, heute, { key: B.einst.eodhdKey || '', symbole: B.einst.symbole || {}, dividenden: divAuftraege });
     B.einst.symbole = { ...(B.einst.symbole || {}), ...(erg.symbole || {}) };
     Kern.uebernehmeKurse(B, erg);
     geaendert(); render();
@@ -132,6 +134,102 @@ function zeitraumStart(z, erster) {
   return erster;
 }
 
+// ---------- gemeinsame Analyse-Bausteine (Depot und Kinder) ----------
+function heatmapKarte(mr, titel) {
+  const jahre = [...new Set(mr.monate.map((m) => m.monat.slice(0, 4)))].sort();
+  const farbeR = (r) => { if (r == null) return ''; const a = Math.min(1, Math.abs(r) / 0.1); return r >= 0 ? `background:rgba(37,125,224,${0.12 + a * 0.6})` : `background:rgba(236,70,71,${0.12 + a * 0.6})`; };
+  return karte(titel, jahre.length ? `<table class="heat"><tr><th></th>${['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'].map((m) => `<th class="num">${m}</th>`).join('')}<th class="num">Jahr</th></tr>
+    ${jahre.map((y) => `<tr><td><b>${y}</b></td>${Array.from({ length: 12 }, (_, i) => { const m = mr.monate.find((x) => x.monat === `${y}-${String(i + 1).padStart(2, '0')}`); return `<td class="num" style="${farbeR(m && m.r)}">${m ? pct(m.r) : ''}</td>`; }).join('')}<td class="num"><b>${pct(mr.jahre[y])}</b></td></tr>`).join('')}</table>
+    ${methode('Monatsrendite nach Modified Dietz: (Endwert − Anfangswert − Zuflüsse) / (Anfangswert + zeitgewichtete Zuflüsse). Jahresrendite = verkettete Monatsrenditen. Mit Tageskursen (Kurse online) genau, sonst eine Näherung aus den Kursen der Unterlagen.')}` : '<p class="muted">Zu wenig Daten.</p>');
+}
+const balkenTabelle = (liste, gesamt, n = 12) => `<table>${liste.slice(0, n).map((e) => `<tr><td>${esc(e.name)}</td><td style="width:40%"><div style="height:8px;border-radius:4px;background:var(--s1);width:${Math.max(1, Math.min(100, e.wert / (liste[0].wert || 1) * 100))}%"></div></td><td class="num">${eur(e.wert, true)}</td><td class="num">${pct(e.wert / gesamt)}</td></tr>`).join('')}</table>`;
+function lookThroughKarten(lt, kompakt = false) {
+  if (!lt.gesamt) return '';
+  let h = `<div class="kpis">${kpi('Wert', eur(lt.gesamt, true))}${kpi('Exposure', eur(lt.exposure, true), lt.exposure > lt.gesamt + 1 ? 'höher als der Wert wegen Hebel' : '')}${kpi('Aufgeschlüsselt', pct(lt.abdeckung), lt.ohne.length ? 'ohne Holdings-Datei: ' + lt.ohne.map((o) => o.name).join(', ') : 'alle ETFs')}${kpi('Einzeltitel', String(lt.titel.length))}</div>`;
+  h += karte(`Größte Einzelpositionen (Top ${kompakt ? 10 : 30})`, `<table><tr><th>Titel</th><th class="num">Exposure</th><th class="num">Anteil am Wert</th><th>enthalten in</th></tr>${lt.titel.slice(0, kompakt ? 10 : 30).map((t) => `<tr><td>${esc(t.name)}</td><td class="num">${eur(t.wert, true)}</td><td class="num">${pct(t.wert / lt.gesamt)}</td><td class="small muted">${esc(t.quellen.join(', '))}</td></tr>`).join('')}</table>`);
+  h += `<div class="grid2">${karte('Länder', balkenTabelle(lt.laender, lt.gesamt))}${karte('Sektoren', balkenTabelle(lt.sektoren, lt.gesamt))}</div>`;
+  return h;
+}
+
+// ======================================================================
+// Look-through
+// ======================================================================
+const HOLDINGS_LINKS = {
+  IE00B4L5Y983: 'https://www.ishares.com/de/privatanleger/de/produkte/251882/',
+  IE00B6R52259: 'https://www.ishares.com/de/privatanleger/de/produkte/251850/',
+  IE00B3RBWM25: 'https://www.vanguard.co.uk/professional/product/etf/equity/9505/IE00B3RBWM25',
+  IE00BK5BQT80: 'https://www.vanguard.co.uk/professional/product/etf/equity/9505/IE00B3RBWM25',
+  FR0010755611: 'https://www.ishares.com/de/privatanleger/de/produkte/253740/',
+  IE0009DRDY20: 'https://www.amundietf.de',
+  IE0001UQQ933: 'https://www.lgim.com',
+};
+const HOLDINGS_HINWEIS = { FR0010755611: 'Swap-ETF: MSCI-USA-Liste von iShares nehmen, Faktor 2', IE00BK5BQT80: 'gleiche Datei wie Vanguard Dist', IE0009DRDY20: 'auf amundietf.de nach ISIN suchen › Zusammensetzung', IE0001UQQ933: 'auf lgim.com nach ISIN suchen › Holdings' };
+function renderLook() {
+  const pos = [...R.positionen, ...(ui.lookKinder ? R.kinder.flatMap((k) => k.positionen) : [])];
+  if (!pos.some((p) => p.wert > 0.5)) return leer('Noch keine Depots eingelesen.');
+  const lt = Kern.lookThrough(B, pos, window.Holdings);
+  const dateien = Object.entries(B.holdings || {});
+  let h = `<div class="toolbar"><label class="small"><input type="checkbox" id="lookKinder" ${ui.lookKinder ? 'checked' : ''}> Kinder-Depots einbeziehen</label></div>`;
+  h += lookThroughKarten(lt);
+  h += karte('Holdings-Dateien zuordnen', `<p class="small muted">Dateien in den Ordner <b>Finanzen › Holdings</b> legen (CSV oder Excel, so wie vom Anbieter heruntergeladen) und „Neue Unterlagen einlesen“. Die Zuordnung zum ETF passiert automatisch über ISIN oder Fondsnamen; hier lässt sie sich ändern. Ein Update pro Quartal reicht.</p>
+    <table><tr><th>ETF</th><th class="num">Wert</th><th>Holdings-Datei</th><th>Stand</th><th class="num">Faktor</th><th>Download</th></tr>
+    ${lt.zuordnung.filter((z) => z.isin !== 'BTC').map((z) => { const cfg = (B.lookthrough || {})[z.isin] || {}; return `<tr><td>${esc(z.name)}<div class="small muted">${esc(z.isin)}</div></td><td class="num">${eur(z.wert, true)}</td>
+      <td><select data-ltdatei="${esc(z.isin)}"><option value="">automatisch${!cfg.datei && z.dateiName ? ' (' + esc(z.dateiName) + ')' : ''}</option><option value="-"${cfg.datei === '-' ? ' selected' : ''}>nicht aufschlüsseln</option>${dateien.map(([hsh, d]) => `<option value="${hsh}"${cfg.datei === hsh ? ' selected' : ''}>${esc(d.datei)}</option>`).join('')}</select></td>
+      <td>${z.stand ? dat(z.stand) : (z.dateiName ? '' : '<span class="badge warn">fehlt</span>')}</td>
+      <td class="num"><input class="num" style="width:50px" data-ltfaktor="${esc(z.isin)}" value="${String(z.faktor).replace('.', ',')}"></td>
+      <td>${HOLDINGS_LINKS[z.isin] ? `<button class="mini" data-link="${HOLDINGS_LINKS[z.isin]}">Seite öffnen</button>` : ''}<div class="small muted">${esc(HOLDINGS_HINWEIS[z.isin] || '')}</div></td></tr>`; }).join('')}</table>
+    ${methode('Exposure je Titel = Wert des ETFs × Faktor (2 bei Hebel-ETFs) × Gewicht des Titels im ETF (auf 100 % normiert). Gleiche Firmen aus verschiedenen ETFs werden über ISIN bzw. bereinigten Namen zusammengefasst. Bitcoin und ETFs ohne Datei erscheinen als eigene Zeile.')}`);
+  return h;
+}
+
+// ======================================================================
+// Verkaufsrechner
+// ======================================================================
+function steuerOpt(p) {
+  const st = B.einst.steuer || {};
+  const krypto = p.isin === 'BTC';
+  return {
+    kurs: ui.vkKurs != null ? ui.vkKurs : p.kurs,
+    gebuehr: st.gebuehr ?? 1,
+    pauschbetrag: st.pauschbetrag ?? 2000,
+    kirchensteuer: st.kirchensteuer ?? 0,
+    teilfreistellung: krypto ? 0 : ((st.tf || {})[p.isin] ?? 0.3),
+    krypto, steuersatz: st.steuersatz ?? 0.42,
+  };
+}
+function renderVerkauf() {
+  const alle = [...R.positionen.map((p) => ({ ...p, gruppe: 'Depot' })), ...R.kinder.flatMap((k) => k.positionen.map((p) => ({ ...p, gruppe: 'Kind ' + k.name })))].filter((p) => p.stueck > 1e-6);
+  if (!alle.length) return leer('Keine Bestände vorhanden.');
+  const key = (p) => p.gruppe + '|' + p.ordner + '|' + p.isin;
+  const p = alle.find((x) => key(x) === ui.vkPos) || alle[0];
+  ui.vkPos = key(p);
+  const o = steuerOpt(p);
+  const lots = p.lots || [];
+  let r = null;
+  if (ui.vkModus === 'netto' && ui.vkNetto > 0) r = Kern.stueckFuerNetto(lots, ui.vkNetto, o);
+  else if (ui.vkStueck > 0) r = Kern.verkaufSimulieren(lots, ui.vkStueck, o);
+  const st = B.einst.steuer || {};
+  let h = karte('Verkauf simulieren', `<div class="formgrid">
+    <label>Position <select id="vkPos">${alle.map((x) => `<option value="${esc(key(x))}"${key(x) === ui.vkPos ? ' selected' : ''}>${esc(x.gruppe)} · ${esc(x.ordner)} · ${esc(x.name)} (${stk(x.stueck)} Stk., ${eur(x.wert, true)})</option>`).join('')}</select></label>
+    <label>Kurs je Anteil <input class="num" id="vkKurs" value="${nf2.format(o.kurs)}"> <span class="small muted">${p.kursDatum ? 'Stand ' + dat(p.kursDatum) : ''}</span></label>
+    <label><input type="radio" name="vkModus" value="stueck" ${ui.vkModus !== 'netto' ? 'checked' : ''}> Stückzahl verkaufen <input class="num" id="vkStueck" value="${ui.vkStueck ? String(ui.vkStueck).replace('.', ',') : ''}" placeholder="z. B. 10"> <button class="mini" id="vkAlles">alles</button></label>
+    <label><input type="radio" name="vkModus" value="netto" ${ui.vkModus === 'netto' ? 'checked' : ''}> Gewünschter Nettobetrag <input class="num" id="vkNetto" value="${ui.vkNetto ? nf2.format(ui.vkNetto) : ''}" placeholder="z. B. 5.000"> €</label>
+  </div>
+  <details class="small" style="margin-top:8px"><summary>Steuer-Einstellungen</summary><div class="formgrid">
+    <label>Verbleibender Sparer-Pauschbetrag <input class="num" data-steuer="pauschbetrag" value="${nf2.format(o.pauschbetrag)}"> € <span class="muted">(Ehepaar 2.000 €, Einzelperson 1.000 €)</span></label>
+    <label>Kirchensteuer <select data-steuer="kirchensteuer">${[[0, 'keine'], [8, '8 % (BY, BW)'], [9, '9 %']].map(([v, t]) => `<option value="${v}"${+o.kirchensteuer === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+    <label>Teilfreistellung für dieses Wertpapier <select data-steuertf="${esc(p.isin)}"${o.krypto ? ' disabled' : ''}>${[[0.3, '30 % (Aktien-ETF)'], [0.15, '15 % (Mischfonds)'], [0, '0 %']].map(([v, t]) => `<option value="${v}"${o.teilfreistellung === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+    <label>Ordergebühr <input class="num" data-steuer="gebuehr" value="${nf2.format(o.gebuehr)}"> €</label>
+    <label>Persönlicher Steuersatz (nur Bitcoin unter 1 Jahr) <input class="num" data-steuer="steuersatz" value="${String(Math.round((st.steuersatz ?? 0.42) * 100))}"> %</label>
+  </div></details>`);
+  if (r) {
+    h += `<div class="kpis">${kpi('Stückzahl', stk(r.stueck), r.fehlt > 1e-6 ? 'mehr als im Bestand' : (r.zuWenig ? 'Gesamter Bestand reicht nicht für den Wunschbetrag' : ''), r.zuWenig ? 'neg' : '')}${kpi('Erlös brutto', eur(r.erloes))}${kpi('Gewinn (FIFO)', eur(r.gewinn), 'Einstand ' + eur(r.einstand), vz(r.gewinn))}${kpi('Steuer', eur(r.steuer), 'steuerpflichtig ' + eur(r.steuerpflichtig))}${kpi('Netto', eur(r.netto), 'nach Steuer und ' + eur(r.gebuehr) + ' Gebühr')}</div>`;
+    h += karte('Verkaufte Tranchen (FIFO, älteste zuerst)', `<table><tr><th>Kauf am</th><th class="num">Stück</th><th class="num">Einstand je Stück</th><th class="num">Einstand</th><th class="num">Erlös</th><th class="num">Gewinn</th>${o.krypto ? '<th>Haltedauer</th>' : ''}</tr>${r.lots.map((l) => `<tr><td>${dat(l.datum)}</td><td class="num">${stk(l.stueck)}</td><td class="num">${eur(l.preis)}</td><td class="num">${eur(l.einstand)}</td><td class="num">${eur(l.erloes)}</td><td class="num ${vz(l.gewinn)}">${eur(l.gewinn)}</td>${o.krypto ? `<td>${l.ueberEinJahr ? 'über 1 Jahr (steuerfrei)' : 'unter 1 Jahr'}</td>` : ''}</tr>`).join('')}</table>
+      <p class="small muted">${esc(r.erklaerung)} ${r.pauschbetragVerbraucht ? 'Davon verbraucht der Verkauf ' + eur(r.pauschbetragVerbraucht) + ' Pauschbetrag.' : ''} Nicht berücksichtigt: bereits versteuerte Vorabpauschalen (senken die Steuer leicht) und Verluste aus dem Verlusttopf. Die Bank rechnet FIFO je Depot.</p>`);
+  }
+  return h;
+}
+
 function renderDepot() {
   if (!R.positionen.length) return leer('Noch keine Depot-Unterlagen eingelesen. Oben auf „Neue Unterlagen einlesen“ klicken.');
   const g = R.gesamt; const l = R.letzte12;
@@ -144,6 +242,7 @@ function renderDepot() {
     ${kpi('Gesamtgewinn', eur(g.gesamtgewinn, true), pct(g.gesamtgewinnPct) + ' auf netto investiert', vz(g.gesamtgewinn))}
     ${kpi('IZF', pct(g.izf), 'pro Jahr')}
     ${kpi('Netto investiert', eur(g.nettoInvestiert, true))}
+    ${kpi('Volatilität', pct(R.risikoDepot.vola), 'pro Jahr, aus Monatsrenditen')}
   </div>
   <div class="kpis">
     ${kpi('Realisiert (12 M)', eur(l.realisiert, true), 'seit Beginn ' + eur(g.realisiert, true), vz(l.realisiert))}
@@ -158,8 +257,8 @@ function renderDepot() {
   const zeile = (name, s) => `<tr><td>${esc(name)}</td><td class="num">${eur(s.wert, true)}</td><td class="num">${eur(s.einstand, true)}</td><td class="num ${vz(s.kursgewinn)}">${eur(s.kursgewinn, true)}</td><td class="num ${vz(s.kursgewinn)}">${pct(s.kursgewinnPct)}</td><td class="num ${vz(s.realisiert)}">${eur(s.realisiert, true)}</td><td class="num">${eur(s.dividenden, true)}</td><td class="num ${vz(s.gesamtgewinn)}">${eur(s.gesamtgewinn, true)}</td><td class="num">${pct(s.izf)}</td></tr>`;
   h += karte('Je Depot', `<table><tr><th>Depot</th><th class="num">Wert</th><th class="num">Einstand</th><th class="num">Kursgewinn</th><th class="num">%</th><th class="num">realisiert</th><th class="num">Dividenden</th><th class="num">Gesamtgewinn</th><th class="num">IZF</th></tr>
     ${gruppen.map((x) => zeile(x, R.depotSummen[x])).join('')}<tr class="sum">${zeile('Gesamt', g).slice(4)}</table>`);
-  h += karte('Je Wertpapier (alle Depots)', `<table><tr><th>Wertpapier</th><th class="num">Anteile</th><th class="num">Kurs</th><th class="num">Wert</th><th class="num">Einstand</th><th class="num">Kursgewinn</th><th class="num">Gesamtgewinn</th><th class="num">IZF</th><th class="num">Anteil</th></tr>
-    ${R.wertpapiere.filter((w) => w.wert > 0.5 || w.realisiert).map((w) => `<tr><td>${esc(w.name)}<div class="small muted">${esc(w.isin)} · ${esc([...new Set(w.depots)].join(', '))}${w.hebel ? ' · <span class="badge warn">Hebel-ETF (2x täglich)</span>' : ''}</div></td><td class="num">${stk(w.stueck)}</td><td class="num">${eur(w.kurs)}</td><td class="num">${eur(w.wert, true)}</td><td class="num">${eur(w.einstand, true)}</td><td class="num ${vz(w.kursgewinn)}">${eur(w.kursgewinn, true)}</td><td class="num ${vz(w.gesamtgewinn)}">${eur(w.gesamtgewinn, true)}</td><td class="num">${pct(w.izf)}</td><td class="num">${pct(w.wert / g.wert)}</td></tr>`).join('')}</table>`);
+  h += karte('Je Wertpapier (alle Depots)', `<table><tr><th>Wertpapier</th><th class="num">Anteile</th><th class="num">Kurs</th><th class="num">Wert</th><th class="num">Einstand</th><th class="num">Kursgewinn</th><th class="num">Gesamtgewinn</th><th class="num">IZF</th><th class="num" title="Schwankung pro Jahr aus Tageskursen der letzten 12 Monate">Volatilität 1 J</th><th class="num" title="größter Rückgang vom Hoch in den letzten 12 Monaten">max. Rückgang</th><th class="num">Anteil</th></tr>
+    ${R.wertpapiere.filter((w) => w.wert > 0.5 || w.realisiert).map((w) => `<tr><td>${esc(w.name)}<div class="small muted">${esc(w.isin)} · ${esc([...new Set(w.depots)].join(', '))}${w.hebel ? ' · <span class="badge warn">Hebel-ETF (2x täglich)</span>' : ''}</div></td><td class="num">${stk(w.stueck)}</td><td class="num">${eur(w.kurs)}</td><td class="num">${eur(w.wert, true)}</td><td class="num">${eur(w.einstand, true)}</td><td class="num ${vz(w.kursgewinn)}">${eur(w.kursgewinn, true)}</td><td class="num ${vz(w.gesamtgewinn)}">${eur(w.gesamtgewinn, true)}</td><td class="num">${pct(w.izf)}</td><td class="num">${w.vola != null ? pct(w.vola) : '<span class="muted" title="zu wenig Tageskurse">–</span>'}</td><td class="num neg">${w.drawdown != null ? pct(w.drawdown) : ''}</td><td class="num">${pct(w.wert / g.wert)}</td></tr>`).join('')}</table>${methode('Volatilität = Standardabweichung der täglichen Kursänderungen der letzten 12 Monate, auf ein Jahr hochgerechnet. Braucht Tageskurse (Kurse online). Depot-Volatilität aus den Monatsrenditen (Modified Dietz, bis 36 Monate, ohne Bitcoin).')}`);
   // Verlauf
   const erster = R.depotTrades.map((t) => t.datum).sort()[0];
   h += karte('Netto investiert und Wert', `<div class="toolbar">
@@ -167,14 +266,12 @@ function renderDepot() {
       <label class="small">ab Monat <input type="month" id="zrMonat" value="${/^\d{4}-\d{2}$/.test(ui.depotZeitraum) ? ui.depotZeitraum : ''}"></label>
       <span class="spacer"></span>${gruppen.map((x) => `<label class="small"><input type="checkbox" data-aus="${esc(x)}" ${ui.depotAus[x] ? '' : 'checked'}> ${esc(x)}</label>`).join('')}
     </div><div id="chVerlauf"></div>${methode('Treppenlinie: netto investiert (Käufe minus Verkäufe, ohne wieder angelegte Ausschüttungen). Gestrichelt: Wert zum Monatsende mit dem letzten bekannten Kurs bis zu diesem Tag (aus Abrechnungen und Depotauszügen). Ohne tägliche Kurse ist der Wertverlauf eine Näherung.')}`);
-  // Heatmap
-  const mr = Kern.monatsrenditen(R.depotTrades.filter((t) => t.isin !== 'BTC'), R.reihe);
-  const jahre = [...new Set(mr.monate.map((m) => m.monat.slice(0, 4)))].sort();
-  const farbeR = (r) => { if (r == null) return ''; const a = Math.min(1, Math.abs(r) / 0.1); return r >= 0 ? `background:rgba(37,125,224,${0.12 + a * 0.6})` : `background:rgba(236,70,71,${0.12 + a * 0.6})`; };
-  h += karte('Rendite je Monat (Modified Dietz, ohne Bitcoin)', jahre.length ? `<table class="heat"><tr><th></th>${['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'].map((m) => `<th class="num">${m}</th>`).join('')}<th class="num">Jahr</th></tr>
-    ${jahre.map((y) => `<tr><td><b>${y}</b></td>${Array.from({ length: 12 }, (_, i) => { const m = mr.monate.find((x) => x.monat === `${y}-${String(i + 1).padStart(2, '0')}`); return `<td class="num" style="${farbeR(m && m.r)}">${m ? pct(m.r) : ''}</td>`; }).join('')}<td class="num"><b>${pct(mr.jahre[y])}</b></td></tr>`).join('')}</table>
-    ${methode('Monatsrendite nach Modified Dietz: (Endwert − Anfangswert − Zuflüsse) / (Anfangswert + zeitgewichtete Zuflüsse). Jahresrendite = verkettete Monatsrenditen. Werte beruhen auf den Kursen aus den Unterlagen; ohne Tageskurse ist das eine Näherung.')}` : '<p class="muted">Zu wenig Daten.</p>');
+  h += heatmapKarte(R.monatsrenditen, 'Rendite je Monat (Modified Dietz, ohne Bitcoin)');
   h += `<div class="grid2">${karte('Käufe pro Monat nach Depot (ohne Wiederanlage, ohne Bitcoin)', '<div id="chKaeufe"></div>')}${karte('Dividenden pro Quartal', '<div id="chDiv"></div>')}</div>`;
+  const dk = R.dividendenKalender;
+  h += karte('Dividendenkalender', `<div id="chDivKal"></div>
+    ${dk.vorschau.length ? `<h3 style="margin-top:12px">Erwartet in den nächsten 12 Monaten: ${eur(dk.summeVorschau, true)}</h3><table><tr><th>Zahltag (erwartet)</th><th>Wertpapier</th><th class="num">Betrag</th><th>Grundlage</th></tr>${dk.vorschau.map((v) => `<tr><td>${dat(v.datum)}</td><td>${esc(v.name)}<div class="small muted">${esc(v.isin)}</div></td><td class="num">${eur(v.betrag)}</td><td class="small muted">${esc(v.wie)}</td></tr>`).join('')}</table>` : '<p class="muted">Noch keine Vorschau – dafür braucht es Ausschüttungen aus den letzten 15 Monaten.</p>'}
+    ${methode('Vorschau: Termine aus der Dividenden-Historie von EODHD (wöchentlich aktualisiert, mit Schlüssel), sonst aus den eigenen Ausschüttungen des Vorjahres. Betrag = Vorjahresbetrag je Anteil × heutiger Bestand. Tatsächliche Ausschüttungen können abweichen.')}`);
   h += karte('Verkäufe mit realisiertem Gewinn', R.verkaeufe.length ? `<table><tr><th>Datum</th><th>Depot</th><th>Wertpapier</th><th class="num">Stück</th><th class="num">Erlös</th><th class="num">Einstand (FIFO)</th><th class="num">Gewinn</th></tr>${R.verkaeufe.map((v) => `<tr><td>${dat(v.datum)}</td><td>${esc(v.ordner)}</td><td>${esc(v.name)}</td><td class="num">${stk(v.stueck)}</td><td class="num">${eur(v.erloes)}</td><td class="num">${eur(v.einstand)}</td><td class="num ${vz(v.gewinn)}">${eur(v.gewinn)}</td></tr>`).join('')}</table>` : '<p class="muted">Keine Verkäufe.</p>');
   h += karte('Methodennotiz', `<ul class="small">
     <li><b>Bestand und Einstand</b> nach FIFO je Depot und Wertpapier; Gebühren sind im Einstand enthalten. Depotentgelte per Anteilsverkauf (VL) mindern den realisierten Gewinn.</li>
@@ -217,6 +314,12 @@ function renderDepot() {
     const ql = Object.keys(dq).sort();
     if (ql.length) Charts.balken($('chDiv'), { labels: ql, serien: [{ name: 'wieder angelegt', farbe: 'var(--s1)', werte: ql.map((q) => dw[q] || 0) }, { name: 'ausgezahlt', farbe: 'var(--s3)', werte: ql.map((q) => dq[q] || 0) }], gestapelt: true, format: (v) => eur(v, true) });
     else $('chDiv').innerHTML = '<p class="muted">Noch keine Ausschüttungen eingelesen.</p>';
+    {
+      const heute = new Date(); const mon = [];
+      for (let i = -12; i <= 12; i++) { const d = new Date(heute.getFullYear(), heute.getMonth() + i, 1); mon.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`); }
+      const vor = {}; for (const v of dk.vorschau) { const m = v.datum.slice(0, 7); vor[m] = (vor[m] || 0) + v.betrag; }
+      if (mon.some((m) => dk.erhalten[m] || vor[m])) Charts.balken($('chDivKal'), { labels: mon.map((m) => m.slice(5) + '/' + m.slice(2, 4)), serien: [{ name: 'erhalten', farbe: 'var(--s1)', werte: mon.map((m) => dk.erhalten[m] || 0) }, { name: 'erwartet', farbe: 'var(--s0)', werte: mon.map((m) => vor[m] || 0) }], gestapelt: true, format: (v) => eur(v, true), tipLabel: (i) => mon[i] });
+    }
   });
   return h;
 }
@@ -232,8 +335,16 @@ function renderKinder() {
   const farbe = Object.fromEntries(ks.map((k, i) => [k.name, FARBEN[i % 8]]));
   let h = `<div class="toolbar"><button class="mini${ui.kind === 'alle' ? ' primary' : ''}" data-kind="alle">Alle fünf</button>${ks.map((k) => `<button class="mini${ui.kind === k.name ? ' primary' : ''}" data-kind="${esc(k.name)}">${esc(k.name)}</button>`).join('')}</div>
   <div class="kpis">${kpi('Wert', eur(s.wert))}${kpi('Eingezahlt', eur(s.nettoInvestiert))}${kpi('Kursgewinn', eur(s.kursgewinn), pct(s.kursgewinnPct), vz(s.kursgewinn))}${kpi('IZF', pct(s.izf), 'pro Jahr')}</div>`;
-  h += karte('Je Kind', `<table class="klick"><tr><th>Kind</th><th>Wertpapier</th><th>seit</th><th class="num">Raten</th><th class="num">Anteile</th><th class="num">Kurs</th><th class="num">eingezahlt</th><th class="num">Wert</th><th class="num">Gewinn</th><th class="num">IZF</th></tr>
-    ${ks.map((k) => `<tr data-kind="${esc(k.name)}" style="cursor:pointer${ui.kind === k.name ? ';background:var(--hover)' : ''}"><td><span class="dot" style="background:${farbe[k.name]}"></span><b>${esc(k.name)}</b></td><td class="small">${esc(k.name2 || k.isin)}</td><td>${dat(k.seit)}</td><td class="num">${k.raten}</td><td class="num">${stk(k.anteile)}</td><td class="num">${eur(k.kurs)}</td><td class="num">${eur(k.eingezahlt)}</td><td class="num">${eur(k.wert)}</td><td class="num ${vz(k.gesamtgewinn)}">${eur(k.gesamtgewinn)}</td><td class="num">${pct(k.izf)}</td></tr>`).join('')}</table>`);
+  h += karte('Je Kind', `<table class="klick"><tr><th>Kind</th><th>Wertpapier</th><th>seit</th><th class="num">Raten</th><th class="num">Anteile</th><th class="num">Kurs</th><th class="num">eingezahlt</th><th class="num">Wert</th><th class="num">Gewinn</th><th class="num">IZF</th><th class="num">Volatilität 1 J</th></tr>
+    ${ks.map((k) => `<tr data-kind="${esc(k.name)}" style="cursor:pointer${ui.kind === k.name ? ';background:var(--hover)' : ''}"><td><span class="dot" style="background:${farbe[k.name]}"></span><b>${esc(k.name)}</b></td><td class="small">${esc(k.name2 || k.isin)}</td><td>${dat(k.seit)}</td><td class="num">${k.raten}</td><td class="num">${stk(k.anteile)}</td><td class="num">${eur(k.kurs)}</td><td class="num">${eur(k.eingezahlt)}</td><td class="num">${eur(k.wert)}</td><td class="num ${vz(k.gesamtgewinn)}">${eur(k.gesamtgewinn)}</td><td class="num">${pct(k.izf)}</td><td class="num">${k.positionen[0] && k.positionen[0].vola != null ? pct(k.positionen[0].vola) : '–'}</td></tr>`).join('')}</table>`);
+  const ANA = [['heat', 'Rendite je Monat'], ['look', 'Look-through'], ['risiko', 'Volatilität'], ['div', 'Dividenden']];
+  h += `<div class="toolbar"><span class="small muted">Analysen für ${ui.kind === 'alle' ? 'alle Kinder' : esc(ui.kind)}:</span>${ANA.map(([k, t]) => `<label class="small"><input type="checkbox" data-kana="${k}" ${ui.kinderAna[k] ? 'checked' : ''}> ${t}</label>`).join('')}</div>`;
+  const kTrades = sel.flatMap((k) => k.trades);
+  const kPos = sel.flatMap((k) => k.positionen);
+  if (ui.kinderAna.heat) h += heatmapKarte(Kern.monatsrenditen(kTrades, R.reihe), 'Rendite je Monat (Modified Dietz)' + (ui.kind === 'alle' ? ' – alle Kinder zusammen' : ' – ' + esc(ui.kind)));
+  if (ui.kinderAna.risiko) h += karte('Volatilität und Rückgang (12 Monate)', `<table><tr><th>Kind</th><th>Wertpapier</th><th class="num">Volatilität</th><th class="num">max. Rückgang</th><th class="num">Tageskurse</th></tr>${sel.flatMap((k) => k.positionen.map((p) => `<tr><td>${esc(k.name)}</td><td>${esc(p.name)}</td><td class="num">${p.vola != null ? pct(p.vola) : '–'}</td><td class="num neg">${p.drawdown != null ? pct(p.drawdown) : ''}</td><td class="num">${p.n || 0}</td></tr>`)).join('')}</table>`);
+  if (ui.kinderAna.look) { const lt = Kern.lookThrough(B, kPos, window.Holdings); h += lt.gesamt ? `<h2 style="margin:18px 0 6px">Look-through ${ui.kind === 'alle' ? 'alle Kinder' : esc(ui.kind)}</h2>` + lookThroughKarten(lt, true) : ''; }
+  if (ui.kinderAna.div) { const dk = Kern.dividendenKalender(kTrades, kPos, (B.divDaten && B.divDaten.daten) || {}, R.heute); const summe = Object.values(dk.erhalten).reduce((a, b) => a + b, 0); h += karte('Dividenden', summe || dk.vorschau.length ? `<p>Bisher erhalten: <b>${eur(summe)}</b> · erwartet in 12 Monaten: <b>${eur(dk.summeVorschau)}</b></p>` : '<p class="muted">Thesaurierende ETFs: Erträge werden im Fonds wieder angelegt, es gibt keine Ausschüttungen.</p>'); }
   h += `<div class="grid2">${karte('Verlauf eingezahlt und Wert', `<div id="chKinder"></div><p class="small muted">Jedes Kind auf eigener Skala: Auswahl oben oder Klick auf eine Zeile.</p>`)}${karte('Besonderheiten', sel.map((k) => (k.besonders.length ? `<p><b>${esc(k.name)}</b></p>${k.besonders.map((b) => `<div class="hinweis">${esc(b)}</div>`).join('')}` : '')).join('') || '<p class="muted">Keine.</p>')}</div>`;
   setTimeout(() => {
     const serien = [];
@@ -391,7 +502,7 @@ function renderEinst() {
 // ======================================================================
 function render() {
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === ui.tab));
-  const fn = { pruefung: renderPruefung, depot: renderDepot, kinder: renderKinder, budget: renderBudget, buchungen: renderBuchungen, wp: renderWp, regeln: renderRegeln, einst: renderEinst }[ui.tab];
+  const fn = { pruefung: renderPruefung, depot: renderDepot, look: renderLook, verkauf: renderVerkauf, kinder: renderKinder, budget: renderBudget, buchungen: renderBuchungen, wp: renderWp, regeln: renderRegeln, einst: renderEinst }[ui.tab];
   const scroll = $('main').scrollTop;
   $('main').innerHTML = fn();
   $('main').scrollTop = scroll;
@@ -414,6 +525,8 @@ $('main').addEventListener('click', async (e) => {
   if (d.oeffnen) return call('datei-oeffnen', d.oeffnen);
   if (d.roh) { const t = await call('rohtext', d.roh); return dialog(`<h2>Erkannter Text</h2><p class="small muted">Diesen Text kannst du kopieren, damit der Parser angepasst werden kann.</p><pre>${esc(t)}</pre>`); }
   if (d.zr) { ui.depotZeitraum = d.zr; return render(); }
+  if (d.link) return call('link-oeffnen', d.link);
+  if (e.target.id === 'vkAlles') { const el = document.getElementById('vkPos'); const p = [...R.positionen.map((x) => ({ ...x, gruppe: 'Depot' })), ...R.kinder.flatMap((k) => k.positionen.map((x) => ({ ...x, gruppe: 'Kind ' + k.name })))].find((x) => x.gruppe + '|' + x.ordner + '|' + x.isin === ui.vkPos); if (p) { ui.vkStueck = p.stueck; ui.vkModus = 'stueck'; } return render(); }
   if (d.kind) { ui.kind = d.kind; return render(); }
   if (e.target.closest && e.target.closest('tr[data-kind]')) { ui.kind = e.target.closest('tr[data-kind]').dataset.kind; return render(); }
   if (d.katfilter) { ui.filter = { text: '', kat: d.katfilter, jahr: '', nurStandard: false }; ui.tab = 'buchungen'; return render(); }
@@ -464,6 +577,17 @@ $('main').addEventListener('change', (e) => {
   if (d.aus) { ui.depotAus[d.aus] = !v; return render(); }
   if (e.target.id === 'eodhdKey') { B.einst.eodhdKey = v.trim(); geaendert(false); kurseHolen(false); return; }
   if (d.sym) { if (v.trim()) B.einst.symbole[d.sym] = v.trim(); else delete B.einst.symbole[d.sym]; if (B.online) delete B.online[d.sym]; geaendert(false); return; }
+  if (e.target.id === 'lookKinder') { ui.lookKinder = v; return render(); }
+  if (d.ltdatei) { B.lookthrough = B.lookthrough || {}; B.lookthrough[d.ltdatei] = { ...(B.lookthrough[d.ltdatei] || {}), datei: v }; geaendert(false); return render(); }
+  if (d.ltfaktor) { const f = parseFloat(String(v).replace(',', '.')); B.lookthrough = B.lookthrough || {}; B.lookthrough[d.ltfaktor] = { ...(B.lookthrough[d.ltfaktor] || {}), faktor: f > 0 ? f : undefined }; geaendert(false); return render(); }
+  if (e.target.id === 'vkPos') { ui.vkPos = v; ui.vkKurs = null; return render(); }
+  if (e.target.name === 'vkModus') { ui.vkModus = v; return render(); }
+  if (e.target.id === 'vkKurs') { const k = zahlDe(v); ui.vkKurs = k > 0 ? k : null; return render(); }
+  if (e.target.id === 'vkStueck') { ui.vkStueck = zahlDe(v) || 0; ui.vkModus = 'stueck'; return render(); }
+  if (e.target.id === 'vkNetto') { ui.vkNetto = zahlDe(v) || 0; ui.vkModus = 'netto'; return render(); }
+  if (d.steuer) { B.einst.steuer = B.einst.steuer || {}; B.einst.steuer[d.steuer] = d.steuer === 'steuersatz' ? (zahlDe(v) || 0) / 100 : d.steuer === 'kirchensteuer' ? +v : (zahlDe(v) || 0); geaendert(false); return render(); }
+  if (d.steuertf) { B.einst.steuer = B.einst.steuer || {}; B.einst.steuer.tf = { ...(B.einst.steuer.tf || {}), [d.steuertf]: +v }; geaendert(false); return render(); }
+  if (d.kana) { ui.kinderAna[d.kana] = v; return render(); }
   if (e.target.id === 'onlineKurse') { B.einst.online = v; geaendert(false); if (v) kurseHolen(false); return; }
   if (e.target.id === 'zrMonat') { ui.depotZeitraum = v || 'alles'; return render(); }
   if (e.target.id === 'budgetAb') { B.budgetAb = v; geaendert(false); return render(); }

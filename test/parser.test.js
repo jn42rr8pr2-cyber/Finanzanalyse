@@ -215,3 +215,35 @@ test('Wiederanlage ohne Ertragsabrechnung ergibt Dividende, Gesamtgewinn bleibt 
   assert.strictEqual(K.r2(g.gesamtgewinn), 260); // 1260 − 1000
   assert.strictEqual(R.letzte12.dividenden, 55);
 });
+
+test('Verkaufsrechner: FIFO, Teilfreistellung, Pauschbetrag, Nettobetrag rückwärts', () => {
+  const lots = [{ datum: '2020-01-01', stueck: 10, preis: 50 }, { datum: '2024-01-01', stueck: 10, preis: 100 }];
+  const opt = { kurs: 120, gebuehr: 0, pauschbetrag: 100, kirchensteuer: 0, teilfreistellung: 0.3, heute: '2026-12-12' };
+  const r = K.verkaufSimulieren(lots, 15, opt);
+  assert.strictEqual(r.gewinn, 800); // 10×70 + 5×20
+  assert.strictEqual(r.steuerpflichtig, 460); // 800×0,7 − 100
+  assert.strictEqual(r.steuer, K.r2(460 * 0.25 * 1.055));
+  const n = K.stueckFuerNetto(lots, r.netto, opt);
+  assert.ok(Math.abs(n.stueck - 15) < 0.002);
+  const btc = K.verkaufSimulieren([{ datum: '2021-05-18', stueck: 0.05, preis: 36000 }, { datum: '2026-06-01', stueck: 0.05, preis: 60000 }], 0.1, { kurs: 90000, krypto: true, steuersatz: 0.42, heute: '2026-12-12' });
+  assert.strictEqual(btc.steuerpflichtig, 1500); // nur der Anteil unter 1 Jahr
+  assert.strictEqual(btc.steuer, K.r2(1500 * 0.42 * 1.055));
+});
+
+test('Holdings: iShares-CSV erkennen und Look-through nach Exposure', () => {
+  const Hd = require('../src/holdings');
+  const csv = 'iShares Core MSCI World UCITS ETF\nFondspositionen per,"10.12.2026"\n\n"Emittententicker","Name","Sektor","Anlageklasse","Marktwert","Gewichtung (%)","Standort"\n"AAPL","APPLE INC","Informationstechnologie","Aktien","1.000,00","60,00","Vereinigte Staaten"\n"SAP","SAP","Informationstechnologie","Aktien","500,00","40,00","Deutschland"\n';
+  const h = Hd.auswerten(Hd.csvZeilen(csv), 'EUNL_holdings.csv');
+  assert.strictEqual(h.positionen.length, 2);
+  assert.strictEqual(h.stand, '2026-12-10');
+  assert.ok(Math.abs(h.positionen[0].gewicht - 0.6) < 1e-9);
+  const b = K.neuerBestand();
+  b.holdings = { h1: { datei: 'EUNL_holdings.csv', mtime: 1, ...h } };
+  b.hebel = ['X2'];
+  const lt = K.lookThrough(b, [{ isin: 'IE00B4L5Y983', name: 'iShsIII-Core MSCI World U.ETF', wert: 1000 }, { isin: 'BTC', name: 'Bitcoin', wert: 500 }], Hd);
+  assert.strictEqual(lt.titel[0].name, 'APPLE INC');
+  assert.strictEqual(lt.titel[0].wert, 600);
+  assert.strictEqual(lt.laender.find((l) => l.name === 'USA').wert, 600);
+  assert.strictEqual(lt.sektoren.find((l) => l.name === 'IT').wert, 1000);
+  assert.ok(Math.abs(lt.abdeckung - 2 / 3) < 1e-9);
+});

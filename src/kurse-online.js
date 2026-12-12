@@ -39,6 +39,12 @@ async function eodhdReihe(fetchFn, key, sym, von, bis) {
   return punkte;
 }
 
+// Dividenden-Historie (kostenloser Tarif enthält sie): [{ex, zahltag, wert, waehrung}]
+async function eodhdDividenden(fetchFn, key, sym, von) {
+  const liste = await json(fetchFn, `https://eodhd.com/api/div/${encodeURIComponent(sym)}?api_token=${encodeURIComponent(key)}&fmt=json&from=${von}`);
+  return (Array.isArray(liste) ? liste : []).map((d) => ({ ex: String(d.date || '').slice(0, 10), zahltag: d.paymentDate ? String(d.paymentDate).slice(0, 10) : null, wert: +(d.unadjustedValue ?? d.value) || 0, waehrung: d.currency || 'EUR' })).filter((d) => d.ex);
+}
+
 async function bitcoinReihe(fetchFn) {
   const j = await json(fetchFn, 'https://api.kraken.com/0/public/OHLC?pair=XBTEUR&interval=1440');
   if (j.error && j.error.length) throw new Error(j.error.join(', '));
@@ -64,7 +70,19 @@ async function holeKurse(fetchFn, auftraege, bis, opt = {}, melde = () => {}) {
       kurse[a.isin] = { quelle: quelleName(sym), mic: sym, punkte: await eodhdReihe(fetchFn, opt.key, sym, a.von, bis) };
     } catch (e) { if (e.limit) limit = true; fehler[a.isin] = e.message; }
   }
-  return { kurse, fehler, symbole };
+  // Dividenden (opt.dividenden: [isin], höchstens einmal pro Woche vom Programm angefordert)
+  const dividenden = {};
+  if (opt.key && Array.isArray(opt.dividenden)) {
+    const von = new Date(Date.parse(bis) - 800 * TAG).toISOString().slice(0, 10);
+    for (const isin of opt.dividenden) {
+      if (limit) break;
+      try {
+        if (!symbole[isin]) symbole[isin] = await eodhdSymbol(fetchFn, opt.key, isin);
+        dividenden[isin] = await eodhdDividenden(fetchFn, opt.key, symbole[isin], von);
+      } catch (e) { if (e.limit) limit = true; fehler['Dividenden ' + isin] = e.message; }
+    }
+  }
+  return { kurse, fehler, symbole, dividenden };
 }
 
 module.exports = { holeKurse };

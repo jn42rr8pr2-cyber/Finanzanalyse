@@ -80,3 +80,6 @@ dialog pre { max-height: 60vh; overflow: auto; font-size: 11px; background: var(
 .dash { display: inline-block; width: 14px; height: 3px; margin-right: 6px; vertical-align: 3px; border-radius: 2px; opacity: .8; background-image: none; -webkit-mask: repeating-linear-gradient(90deg, #000 0 5px, transparent 5px 8px); mask: repeating-linear-gradient(90deg, #000 0 5px, transparent 5px 8px); }
 table.heat td { font-size: 12px; padding: 4px 6px; border-radius: 4px; }
 table.heat { border-collapse: separate; border-spacing: 2px; }
+.formgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 10px 24px; margin-top: 6px; }
+.formgrid label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.formgrid select { max-width: 100%; }

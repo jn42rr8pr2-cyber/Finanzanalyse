@@ -5,6 +5,15 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { pdfZeilen } = require('./src/pdftext');
 const { analysiere } = require('./src/parser');
+const H = require('./src/holdings');
+function xlsxZeilen(bytes) {
+  const XLSX = require('xlsx');
+  const wb = XLSX.read(bytes, { type: 'buffer' });
+  // Blatt mit den meisten Zeilen nehmen
+  let best = [];
+  for (const n of wb.SheetNames) { const z = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }); if (z.length > best.length) best = z; }
+  return best;
+}
 
 let win;
 const datenDatei = () => path.join(app.getPath('userData'), 'finanzdaten.json');
@@ -94,7 +103,7 @@ function dateienIn(dir, tiefe = 0, out = []) {
     if (e.name.startsWith('.')) continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory() && tiefe < 3) dateienIn(p, tiefe + 1, out);
-    else if (/\.(pdf|csv)$/i.test(e.name)) out.push(p);
+    else if (/\.(pdf|csv)$/i.test(e.name) || (/\.xlsx?$/i.test(e.name) && /holdings/i.test(dir))) out.push(p);
   }
   return out;
 }
@@ -108,7 +117,12 @@ async function lies(f, root) {
     const bytes = fs.readFileSync(f);
     const hash = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 16);
     let erg;
-    if (/\.csv$/i.test(f)) erg = analysiereCsv(bytes.toString('utf8'), basis.datei);
+    if (/^holdings$/i.test(ordner)) {
+      const rows = /\.xlsx?$/i.test(f) ? xlsxZeilen(bytes) : H.csvZeilen(bytes.toString('utf8'));
+      try { erg = { art: 'holdings', bank: 'ETF-Anbieter', holdings: H.auswerten(rows, basis.datei), hinweise: [], buchungen: [], trades: [], positionen: [] }; }
+      catch (e) { erg = { art: 'fehler', bank: '', hinweise: ['Holdings-Datei: ' + e.message], buchungen: [], trades: [], positionen: [] }; }
+      erg.hinweise.push(...(erg.holdings ? [`${erg.holdings.positionen.length} Bestandteile erkannt`] : []));
+    } else if (/\.csv$/i.test(f)) erg = analysiereCsv(bytes.toString('utf8'), basis.datei);
     else erg = analysiere(await pdfZeilen(bytes), basis.datei);
     return { ...erg, ...basis, hash };
   } catch (err) {
@@ -135,6 +149,7 @@ handle('rohtext', async (f) => {
   return s.map((z, i) => `--- Seite ${i + 1} ---\n` + z.join('\n')).join('\n');
 });
 handle('datei-oeffnen', async (f) => { if (f && fs.existsSync(f)) await shell.openPath(f); return true; });
+handle('link-oeffnen', async (u) => { if (/^https:\/\/[\w.-]+\//i.test(u)) await shell.openExternal(u); return true; });
 handle('datei-zeigen', async (f) => { if (f && fs.existsSync(f)) shell.showItemInFolder(f); return true; });
 
 // ---------- PDF-Bericht ----------

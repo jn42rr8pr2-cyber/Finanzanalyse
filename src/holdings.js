@@ -1,0 +1,89 @@
+(function () {
+// Holdings-Dateien der ETF-Anbieter (CSV oder Excel) → Bestandteile mit Gewicht, Land, Sektor.
+// Erkennt die Kopfzeile über Spaltennamen (deutsch/englisch), egal ob iShares, Vanguard, Amundi oder L&G.
+const zahlFlex = (s) => {
+  if (typeof s === 'number') return s;
+  let t = String(s || '').replace(/[%\s€$]/g, '').replace(/ /g, '');
+  if (!t || t === '-') return NaN;
+  if (/,\d+$/.test(t) && !/\.\d+$/.test(t)) t = t.replace(/\./g, '').replace(',', '.');
+  else t = t.replace(/,/g, '');
+  return parseFloat(t);
+};
+
+function csvZeilen(text) {
+  text = text.replace(/^﻿/, '');
+  const ersteZeilen = text.split(/\r?\n/).slice(0, 30).join('\n');
+  const trenner = (ersteZeilen.match(/;/g) || []).length > (ersteZeilen.match(/,/g) || []).length / 2 ? ';' : (ersteZeilen.match(/\t/g) || []).length > 5 ? '\t' : ',';
+  const zeilen = []; let feld = ''; let zeile = []; let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"' && text[i + 1] === '"') { feld += '"'; i++; } else if (c === '"') q = false; else feld += c; }
+    else if (c === '"') q = true;
+    else if (c === trenner) { zeile.push(feld); feld = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; zeile.push(feld); zeilen.push(zeile); zeile = []; feld = ''; }
+    else feld += c;
+  }
+  if (feld || zeile.length) { zeile.push(feld); zeilen.push(zeile); }
+  return zeilen;
+}
+
+const SPALTEN = {
+  name: /^(name|bezeichnung|holding|holding name|security|security name|wertpapier|instrument|emittent|issuer|titel)$/i,
+  gewicht: /(gewicht|weight|% of (net )?assets|% des|anteil|% fund|% market value|portfolio %|%\s*$)/i,
+  land: /^(standort|land|country|location|domicile|sitzland|country of risk)$/i,
+  sektor: /^(sektor|sector|branche|industry|gics sector)$/i,
+  isin: /^isin$/i,
+  ticker: /^(emittententicker|ticker|symbol|börsenticker|issuer ticker)$/i,
+  klasse: /^(anlageklasse|asset class|assetklasse|asset type)$/i,
+};
+
+function auswerten(zeilen, dateiname = '') {
+  let kopf = -1; let idx = {};
+  for (let i = 0; i < Math.min(zeilen.length, 60); i++) {
+    const z = zeilen[i].map((x) => String(x == null ? '' : x).trim());
+    const m = {};
+    z.forEach((v, j) => { for (const [k, re] of Object.entries(SPALTEN)) if (m[k] == null && re.test(v)) m[k] = j; });
+    if (m.name != null && m.gewicht != null) { kopf = i; idx = m; break; }
+  }
+  if (kopf < 0) throw new Error('Keine Spalten „Name“ und „Gewichtung“ gefunden');
+  const vorspann = zeilen.slice(0, kopf).map((z) => z.filter(Boolean).join(' ')).join(' \n ');
+  const isins = [...new Set(((vorspann + ' ' + dateiname).match(/\b[A-Z]{2}[A-Z0-9]{9}\d\b/g) || []))];
+  const datum = (vorspann.match(/(\d{2})\.(\d{2})\.(\d{4})/) || vorspann.match(/(\d{2})\/(\d{2})\/(\d{4})/) || []);
+  const positionen = [];
+  for (const z of zeilen.slice(kopf + 1)) {
+    const name = String(z[idx.name] || '').trim();
+    const g = zahlFlex(z[idx.gewicht]);
+    if (!name || !isFinite(g)) continue;
+    const klasse = idx.klasse != null ? String(z[idx.klasse] || '') : '';
+    positionen.push({
+      name, gewicht: g,
+      land: idx.land != null ? String(z[idx.land] || '').trim() : '',
+      sektor: idx.sektor != null ? String(z[idx.sektor] || '').trim() : '',
+      isin: idx.isin != null ? String(z[idx.isin] || '').trim() : '',
+      ticker: idx.ticker != null ? String(z[idx.ticker] || '').trim() : '',
+      bar: /cash|bargeld|liquid|geldmarkt|futures|derivat|fx/i.test(klasse + ' ' + name) && !/aktien|equity/i.test(klasse),
+    });
+  }
+  if (!positionen.length) throw new Error('Keine Positionen gefunden');
+  // Gewichte als Bruchteil (manche Anbieter liefern 0,0532 statt 5,32 %)
+  const summe = positionen.reduce((s, p) => s + p.gewicht, 0);
+  const faktor = summe > 2 ? 0.01 : 1;
+  for (const p of positionen) p.gewicht *= faktor;
+  return { vorspann: vorspann.slice(0, 400), isins, stand: datum.length ? `${datum[3]}-${datum[2]}-${datum[1]}` : null, positionen, summe: summe * faktor };
+}
+
+// Namen über Anbieter hinweg vergleichbar machen
+function schluessel(p) {
+  if (p.isin && /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(p.isin)) return p.isin;
+  return p.name.toUpperCase().replace(/&/g, ' AND ').replace(/[.,'"()\-/]/g, ' ')
+    .replace(/\b(INC|CORP|CORPORATION|CO|COMPANY|LTD|LIMITED|PLC|AG|SA|SE|NV|N V|ASA|AB|SPA|HOLDINGS?|GROUP|CLASS [A-C]|CL [A-C]|REG|REGISTERED|SHS|ORD|COMMON|STOCK|ADR|THE|A S|OYJ|KGAA)\b/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+const LAND = { 'vereinigte staaten': 'USA', 'united states': 'USA', usa: 'USA', 'us': 'USA', japan: 'Japan', 'vereinigtes königreich': 'Großbritannien', 'united kingdom': 'Großbritannien', 'großbritannien': 'Großbritannien', kanada: 'Kanada', canada: 'Kanada', frankreich: 'Frankreich', france: 'Frankreich', schweiz: 'Schweiz', switzerland: 'Schweiz', deutschland: 'Deutschland', germany: 'Deutschland', china: 'China', taiwan: 'Taiwan', indien: 'Indien', india: 'Indien', australien: 'Australien', australia: 'Australien', niederlande: 'Niederlande', netherlands: 'Niederlande', 'südkorea': 'Südkorea', 'korea (south)': 'Südkorea', 'korea, republic of': 'Südkorea', 'south korea': 'Südkorea', korea: 'Südkorea', schweden: 'Schweden', sweden: 'Schweden', 'dänemark': 'Dänemark', denmark: 'Dänemark', spanien: 'Spanien', spain: 'Spanien', italien: 'Italien', italy: 'Italien', irland: 'Irland', ireland: 'Irland', brasilien: 'Brasilien', brazil: 'Brasilien', 'hongkong': 'Hongkong', 'hong kong': 'Hongkong' };
+const SEKTOR = { 'informationstechnologie': 'IT', 'information technology': 'IT', technology: 'IT', 'it': 'IT', financials: 'Finanzen', finanzen: 'Finanzen', financial: 'Finanzen', 'gesundheitsversorgung': 'Gesundheit', 'health care': 'Gesundheit', healthcare: 'Gesundheit', gesundheit: 'Gesundheit', 'nicht-basiskonsumgüter': 'Zyklischer Konsum', 'zyklische konsumgüter': 'Zyklischer Konsum', 'consumer discretionary': 'Zyklischer Konsum', 'basiskonsumgüter': 'Basiskonsum', 'consumer staples': 'Basiskonsum', industrials: 'Industrie', industrie: 'Industrie', kommunikation: 'Kommunikation', 'communication services': 'Kommunikation', 'telecommunications': 'Kommunikation', energie: 'Energie', energy: 'Energie', materialien: 'Rohstoffe', materials: 'Rohstoffe', 'basic materials': 'Rohstoffe', versorger: 'Versorger', utilities: 'Versorger', immobilien: 'Immobilien', 'real estate': 'Immobilien' };
+const norm = (map) => (s) => { const k = String(s || '').trim().toLowerCase(); return map[k] || (s ? String(s).trim() : 'Sonstige'); };
+
+const api = { csvZeilen, auswerten, schluessel, landName: norm(LAND), sektorName: norm(SEKTOR), zahlFlex };
+if (typeof module === 'object' && module.exports) module.exports = api; else window.Holdings = api;
+})();

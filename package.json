@@ -58,7 +58,8 @@
     "copyright": "© 2026 Felix Bartels · erstellt mit Claude Opus 5.5"
   },
   "dependencies": {
-    "pdfjs-dist": "^4.10.38"
+    "pdfjs-dist": "^4.10.38",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "electron": "^45.7.0",
