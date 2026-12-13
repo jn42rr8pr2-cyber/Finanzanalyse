@@ -5,10 +5,12 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 const zahlDe = (t) => { const x = String(t || '').trim().replace(/\s|€/g, ''); return parseFloat(/,/.test(x) ? x.replace(/\./g, '').replace(',', '.') : x); };
 const nf2 = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const nf0 = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 0 });
-const eur = (x, kurz) => (x == null || !Number.isFinite(x) ? '–' : (kurz ? nf0.format(x) : nf2.format(x)) + ' €');
-const eurK = (x) => (Math.abs(x) >= 10000 ? nf0.format(x / 1000) + ' T€' : nf0.format(x) + ' €');
+// Beträge und Stückzahlen tragen class="g": im Präsentationsmodus unscharf
+const geldSpan = (t) => `<span class="g">${t}</span>`;
+const eur = (x, kurz) => (x == null || !Number.isFinite(x) ? '–' : geldSpan((kurz ? nf0.format(x) : nf2.format(x)) + ' €'));
+const eurK = (x) => geldSpan(Math.abs(x) >= 10000 ? nf0.format(x / 1000) + ' T€' : nf0.format(x) + ' €');
 const pct = (x, d = 1) => (x == null || !Number.isFinite(x) ? '–' : (x * 100).toFixed(d).replace('.', ',') + ' %');
-const stk = (x) => (x == null ? '–' : new Intl.NumberFormat('de-DE', { maximumFractionDigits: 4 }).format(x));
+const stk = (x) => (x == null ? '–' : geldSpan(new Intl.NumberFormat('de-DE', { maximumFractionDigits: 4 }).format(x)));
 const dat = (d) => (d ? d.split('-').reverse().join('.') : '–');
 const vz = (x) => (x > 0.005 ? 'pos' : x < -0.005 ? 'neg' : '');
 const FARBEN = ['var(--s1)', 'var(--s2)', 'var(--s3)', 'var(--s4)', 'var(--s5)', 'var(--s6)', 'var(--s7)', 'var(--s8)'];
@@ -16,7 +18,7 @@ const GRAU = 'var(--s0)';
 
 let B = null;      // Bestand (gespeichert)
 let R = null;      // berechnete Sicht
-const ui = { lookKinder: false, vkModus: 'stueck', vkStueck: 0, vkNetto: 0, vkKurs: null, vkPos: '', kinderAna: { heat: true, look: true }, tab: 'depot', depotZeitraum: 'alles', depotAus: {}, kind: 'alle', budgetJahr: null, filter: { text: '', kat: '', jahr: '', nurStandard: false }, wpFilter: '' };
+const ui = { lookKinder: false, vkModus: 'stueck', vkStueck: 0, vkNetto: 0, vkKurs: null, vkPos: '', kinderAna: { heat: true, look: true }, tab: 'uebersicht', depotZeitraum: 'alles', depotAus: {}, kind: 'alle', budgetJahr: null, filter: { text: '', kat: '', jahr: '', nurStandard: false }, wpFilter: '' };
 
 function toast(t) { const el = $('toast'); el.textContent = t; el.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (el.hidden = true), 3500); }
 async function speichern() { await call('daten-speichern', B); }
@@ -502,16 +504,18 @@ function renderEinst() {
 // Rendern und Ereignisse
 // ======================================================================
 function render() {
-  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === ui.tab));
-  const fn = { pruefung: renderPruefung, depot: renderDepot, look: renderLook, verkauf: renderVerkauf, kinder: renderKinder, budget: renderBudget, buchungen: renderBuchungen, wp: renderWp, regeln: renderRegeln, einst: renderEinst }[ui.tab];
+  const gr = gruppeVon(ui.tab).id;
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.gruppe === gr));
+  const fn = { uebersicht: renderUebersicht, positionen: renderPositionen, analyse: renderAnalyse, dividenden: renderDividenden, steuern: renderSteuern, watchlist: renderWatchlist, banalyse: renderBudgetAnalyse, sankey: renderSankey, budgets: renderBudgets,
+    pruefung: renderPruefung, depot: renderDepot, look: renderLook, verkauf: renderVerkauf, kinder: renderKinder, budget: renderBudget, buchungen: renderBuchungen, wp: renderWp, regeln: renderRegeln, einst: renderEinst }[ui.tab] || renderUebersicht;
   const scroll = $('main').scrollTop;
-  $('main').innerHTML = fn();
+  $('main').innerHTML = subnav() + fn();
   $('main').scrollTop = scroll;
   const n = Object.keys(B.dateien).length;
   $('stand').textContent = n ? `${n} Dokumente · ${B.buchungen.length} Buchungen · ${B.trades.length} Wertpapier-Buchungen` : '';
 }
 
-$('tabs').onclick = (e) => { const t = e.target.dataset.tab; if (t) { ui.tab = t; $('main').scrollTop = 0; render(); } };
+$('tabs').onclick = (e) => { const t = e.target.dataset.gruppe; if (t) { ui.tab = zuGruppe(t); $('main').scrollTop = 0; render(); } };
 $('btnEinlesen').onclick = () => einlesen(false);
 $('btnKurse').onclick = () => kurseHolen(false);
 
@@ -657,6 +661,7 @@ $('btnTheme').onclick = () => {
   B = d ? migriere(d) : Kern.neuerBestand();
   if (!B.ordner) B.ordner = await call('standard-ordner');
   neuRechnen();
+  finanzenInit();
   if (!Object.keys(B.dateien).length) ui.tab = 'pruefung';
   render();
   if (B.trades.length) kurseHolen(true);

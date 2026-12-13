@@ -58,7 +58,7 @@
     $('tresor').hidden = true; $('appRahmen').hidden = false;
     if (geladen) return;
     geladen = true;
-    for (const s of ['holdings.js', 'kern.js', 'charts.js', 'app.js', 'signatur.js']) await lade(s);
+    for (const s of ['holdings.js', 'kern.js', 'analyse.js', 'charts.js', 'finanzen.js', 'app.js', 'signatur.js']) await lade(s);
   }
 
   holen().then((t) => { if (t) { text = t; infoZu(t); zeige(true); } }).catch(() => {});

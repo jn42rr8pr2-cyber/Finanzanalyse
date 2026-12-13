@@ -86,6 +86,12 @@ handle('export-speichern', async (text, ordner) => {
   fs.writeFileSync(r.filePath, text);
   return r.filePath;
 });
+handle('text-speichern', async (text, name) => {
+  const r = await dialog.showSaveDialog(win, { title: 'Exportieren', defaultPath: path.join(app.getPath('documents'), name || 'Export.csv') });
+  if (r.canceled || !r.filePath) return null;
+  fs.writeFileSync(r.filePath, text);
+  return r.filePath;
+});
 handle('sicherung-laden', async (titel) => {
   const r = await dialog.showOpenDialog(win, { title: titel || 'Sicherung laden', properties: ['openFile'], filters: [{ name: 'Sicherung', extensions: ['json'] }] });
   if (r.canceled || !r.filePaths[0]) return null;
@@ -93,7 +99,7 @@ handle('sicherung-laden', async (titel) => {
 });
 
 // ---------- Kurse online (eigene Sitzung, nur die Kursdienste erlaubt) ----------
-const { holeKurse } = require('./src/kurse-online');
+const { holeKurse, sucheWertpapier } = require('./src/kurse-online');
 const ERLAUBT = /^https:\/\/(eodhd\.com|api\.kraken\.com)\//i;
 handle('kurse-online', async (auftraege, bis, opt) => {
   const ses = session.fromPartition('kurse');
@@ -102,6 +108,11 @@ handle('kurse-online', async (auftraege, bis, opt) => {
     return ses.fetch(url, o);
   };
   return holeKurse(fetchFn, auftraege, bis, opt, (i, n, isin) => win && win.webContents.send('fortschritt', { text: `Kurse ${i}/${n}: ${isin}` }));
+});
+
+handle('asset-suche', async (q, key) => {
+  const ses = session.fromPartition('kurse');
+  return sucheWertpapier((url, o) => { if (!ERLAUBT.test(url)) throw new Error('Adresse nicht erlaubt'); return ses.fetch(url, o); }, key, q);
 });
 
 // ---------- Import aus dem Finanzen-Ordner ----------

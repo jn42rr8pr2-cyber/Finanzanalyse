@@ -85,4 +85,11 @@ async function holeKurse(fetchFn, auftraege, bis, opt = {}, melde = () => {}) {
   return { kurse, fehler, symbole, dividenden };
 }
 
-module.exports = { holeKurse };
+// Wertpapiersuche (Name, ISIN oder Kürzel) für die Watchlist
+async function sucheWertpapier(fetchFn, key, q) {
+  if (!key) throw new Error('Für die Suche wird ein EODHD-Schlüssel gebraucht (Einstellungen).');
+  const liste = await json(fetchFn, `https://eodhd.com/api/search/${encodeURIComponent(q)}?api_token=${encodeURIComponent(key)}&fmt=json&limit=15`);
+  return (Array.isArray(liste) ? liste : []).filter((x) => x.ISIN).map((x) => ({ isin: x.ISIN, name: x.Name, boerse: x.Exchange, kuerzel: x.Code, waehrung: x.Currency, typ: x.Type }));
+}
+
+module.exports = { holeKurse, sucheWertpapier };

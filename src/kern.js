@@ -127,8 +127,21 @@
     if (bestand.holdings) delete bestand.holdings[h];
   }
 
+  // Kontostände aus den Kontoauszügen (Endsaldo des jeweils letzten Auszugs je Konto)
+  function kontostaende(bestand) {
+    const konten = {};
+    for (const d of Object.values(bestand.dateien || {})) {
+      if (d.art !== 'konto' || d.endSaldo == null || d.ersetztDurch || !d.zeitraum) continue;
+      const art = /tagesgeld/i.test(d.pfad || d.datei) ? 'Tagesgeld' : /extra/i.test(d.datei) ? 'Extra-Konto' : /girokonto/i.test(d.datei) ? 'Girokonto' : d.bank === 'ING' ? 'Konto' : 'Verrechnungskonto';
+      const key = d.ordner + '|' + (d.konto || art);
+      const k = (konten[key] = konten[key] || { ordner: d.ordner, bank: d.bank, art, name: `${d.ordner} · ${art}`, verlauf: [] });
+      k.verlauf.push({ datum: d.zeitraum.bis, saldo: d.endSaldo });
+    }
+    return Object.values(konten).map((k) => { k.verlauf.sort((a, b) => a.datum.localeCompare(b.datum)); const l = k.verlauf[k.verlauf.length - 1]; return { ...k, saldo: l.saldo, datum: l.datum }; }).sort((a, b) => b.saldo - a.saldo);
+  }
+
   // Leser-Version: bei Änderung der Holdings-Erkennung erhöhen
-  const LESER_VERSION = 3;
+  const LESER_VERSION = 4;
   // Bekannte Dateien, die nicht erneut gelesen werden müssen: ohne früher nicht erkannte
   // und – nach einem Update des Lesers – ohne Holdings-Dateien
   function bekannteDateien(bestand) {
@@ -137,6 +150,8 @@
       if (!d.pfad) continue;
       if (d.art === 'fehler' || d.art === 'unbekannt') raus.add(d.pfad);
       if (bestand.leserVersion !== LESER_VERSION && (d.art === 'holdings' || /[\\/]holdings[\\/]/i.test(d.pfad))) raus.add(d.pfad);
+      // Kontostände werden seit Leser 4 gespeichert: Kontoauszüge einmal neu lesen
+      if (d.art === 'konto' && d.endSaldo === undefined) raus.add(d.pfad);
     }
     const b = {};
     for (const [p, v] of Object.entries(bestand.bekannt || {})) if (!raus.has(p)) b[p] = v;
@@ -152,9 +167,10 @@
         const alt = bestand.dateien[e.hash];
         // Früher nicht erkannte Dateien und Holdings-Dateien mit neuem Leser ersetzen
         if (alt.art === 'fehler' || alt.art === 'unbekannt' || e.art === 'holdings') { entferneDatei(bestand, e.hash); delete bestand.dateien[e.hash]; }
+        else if (e.art === 'konto' && alt.endSaldo === undefined) { alt.endSaldo = e.endSaldo ?? null; bericht.duplikate.push(e.datei); continue; }
         else { bericht.duplikate.push(e.datei); continue; }
       }
-      const meta = { pfad: e.pfad, ordner: e.ordner, datei: e.datei, mtime: e.mtime, bank: e.bank, art: e.art, konto: e.konto, zeitraum: e.zeitraum || null, korrektur: !!e.korrektur, hinweise: e.hinweise || [], saldoOk: e.saldoOk ?? null, importiert: heuteIso() };
+      const meta = { pfad: e.pfad, ordner: e.ordner, datei: e.datei, mtime: e.mtime, bank: e.bank, art: e.art, konto: e.konto, zeitraum: e.zeitraum || null, korrektur: !!e.korrektur, hinweise: e.hinweise || [], saldoOk: e.saldoOk ?? null, endSaldo: e.endSaldo ?? null, importiert: heuteIso() };
       bestand.dateien[e.hash] = meta;
       if (e.art === 'fehler' || e.art === 'unbekannt') { bericht.fehler.push(e.datei); continue; }
       if (e.art === 'info') { bericht.uebersprungen.push(e.datei); continue; }
@@ -344,6 +360,8 @@
     const erst = {};
     for (const t of bestand.trades) if (t.isin && t.datum && (!erst[t.isin] || t.datum < erst[t.isin])) erst[t.isin] = t.datum;
     for (const p of bestand.bestaende) if (p.isin && p.datum && !erst[p.isin]) erst[p.isin] = p.datum;
+    // Watchlist: ein Jahr Historie
+    for (const w of (bestand.einst && bestand.einst.watchlist) || []) if (w.isin && !erst[w.isin]) erst[w.isin] = new Date(Date.parse(heute) - 366 * TAG).toISOString().slice(0, 10);
     const out = [];
     for (const [isin, d] of Object.entries(erst)) {
       if (isin !== 'BTC' && !/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(isin)) continue;
@@ -910,5 +928,5 @@
     };
   }
 
-  return { neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION };
+  return { neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION, kontostaende };
 });

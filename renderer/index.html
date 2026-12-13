@@ -15,19 +15,17 @@
   <span id="fortschritt" class="muted small"></span>
   <button id="btnKurse" title="Aktuelle Kurse holen (Börse Frankfurt über EODHD)">Kurse aktualisieren</button>
   <button id="btnEinlesen" class="primary" title="Neue und geänderte Unterlagen aus dem Finanzen-Ordner einlesen">Neue Unterlagen einlesen</button>
+  <button id="btnPraes" title="Präsentationsmodus">Präsentation</button>
   <button id="btnTheme" title="Darstellung umschalten"></button>
 </header>
 <nav class="tabs" id="tabs">
-  <button data-tab="pruefung">Prüfbericht</button>
-  <button data-tab="depot" class="active">Depot-Auswertung</button>
-  <button data-tab="look">Look-through</button>
-  <button data-tab="verkauf">Verkauf simulieren</button>
-  <button data-tab="kinder">Kinder-Depots</button>
-  <button data-tab="budget">Budget</button>
-  <button data-tab="buchungen">Buchungen</button>
-  <button data-tab="wp">Wertpapier-Buchungen</button>
-  <button data-tab="regeln">Kategorien &amp; Regeln</button>
-  <button data-tab="einst">Einstellungen</button>
+  <button data-gruppe="uebersicht" class="active">Übersicht</button>
+  <button data-gruppe="investments">Investments</button>
+  <button data-gruppe="budget">Budget</button>
+  <button data-gruppe="kinder">Kinder-Depots</button>
+  <button data-gruppe="pruefung">Prüfbericht</button>
+  <button data-gruppe="regeln">Kategorien &amp; Regeln</button>
+  <button data-gruppe="einst">Einstellungen</button>
 </nav>
 <main id="main"></main>
 <dialog id="dlg"><div id="dlgInhalt"></div><div class="dlgbtn" id="dlgBtn"></div></dialog>
@@ -35,7 +33,9 @@
 <script src="../src/holdings.js"></script>
 <script src="../src/kern.js"></script>
 <script src="../src/tresor.js"></script>
+<script src="../src/analyse.js"></script>
 <script src="charts.js"></script>
+<script src="finanzen.js"></script>
 <script src="app.js"></script>
 <script src="signatur.js"></script>
 </body>
