@@ -106,7 +106,7 @@ function trade(t) {
     datum: t.datum || null, typ: t.typ || null, isin: t.isin || null, name: (t.name || '').replace(/\s+/g, ' ').trim().slice(0, 90),
     stueck: t.stueck != null ? r6(Math.abs(t.stueck)) : null, kurs: t.kurs != null ? Math.abs(t.kurs) : null,
     betrag: t.betrag != null ? r2(t.betrag) : null, gebuehren: r2(t.gebuehren || 0), steuern: r2(t.steuern || 0),
-    wiederanlage: !!t.wiederanlage, naeherung: !!t.naeherung, stueckGenau: t.stueckGenau !== false, sparplan: !!t.sparplan, quelle: t.quelle || 'abrechnung',
+    wiederanlage: !!t.wiederanlage, naeherung: !!t.naeherung, ...(t.intern ? { intern: true } : {}), stueckGenau: t.stueckGenau !== false, sparplan: !!t.sparplan, quelle: t.quelle || 'abrechnung',
   };
 }
 
@@ -452,6 +452,47 @@ function bsdexCsv(text) {
 }
 
 // ======================================================================
+// Scalable Capital: Transaktions-Export (CSV, Spaltennamen je nach App-Sprache)
+// ID;Datum;Typ;Status;Beschreibung;Währung;Betrag;Anzahl;ISIN;Untertyp;Seite
+// ======================================================================
+const SC_SPALTEN = {
+  datum: /^(datum|date|data|fecha)$/i, typ: /^(typ|type|tipo)$/i, status: /^(status|stato|estado)$/i,
+  name: /^(beschreibung|description|descrizione|descripci[oó]n)$/i, betrag: /^(betrag|amount|importo|importe)$/i,
+  stueck: /^(anzahl|stück|stueck|quantity|shares|quantit[aà]|cantidad)$/i, isin: /^isin$/i,
+  untertyp: /^(untertyp|subtype|sottotipo|subtipo)$/i, seite: /^(seite|side|lato|lado)$/i,
+};
+function istScalableCsv(text) { return /SECURITY_TRANSACTION|CASH_TRANSACTION/.test(text) && /;ISIN;/i.test(text.split('\n')[0] || ''); }
+function scalableCsv(text) {
+  const zeilen = text.replace(/^﻿/, '').split(/\r?\n/).filter((z) => z.trim());
+  const kopf = zeilen.shift().split(';').map((x) => x.trim());
+  const ix = {};
+  for (const [k, re] of Object.entries(SC_SPALTEN)) ix[k] = kopf.findIndex((h) => re.test(h));
+  const trades = []; const hinweise = [];
+  const zeilenObj = zeilen.map((z) => { const f = z.split(';'); const g = (k) => (ix[k] >= 0 ? (f[ix[k]] || '').trim() : ''); return { datum: g('datum').slice(0, 10), typ: g('typ'), status: g('status'), name: g('name'), betrag: zahl(g('betrag')), stueck: zahl(g('stueck')), isin: g('isin'), untertyp: g('untertyp'), seite: g('seite') }; })
+    .filter((r) => /SETTLED/i.test(r.status));
+  // Überträge zwischen eigenen Depots (Wechsel Baader → Scalable Bank): Ein- und Auslieferung gleicher Stückzahl
+  const uebertraege = zeilenObj.filter((r) => /TRANSFER_(IN|OUT)/.test(r.untertyp) && r.isin);
+  for (const r of zeilenObj) {
+    if (/^SECURITY_TRANSACTION$/.test(r.typ) && /BUY|SELL/.test(r.seite) && r.isin && r.stueck) {
+      const kauf = r.seite === 'BUY';
+      trades.push(trade({ datum: r.datum, typ: kauf ? 'kauf' : 'verkauf', isin: r.isin, name: r.name, stueck: r.stueck, kurs: Math.abs(r.betrag) / r.stueck, betrag: r.betrag, sparplan: /SAVINGS_PLAN/.test(r.untertyp), quelle: 'csv' }));
+    } else if (/^NON_TRADE_SECURITY_TRANSACTION$/.test(r.typ) && r.isin && r.stueck) {
+      if (/TRANSFER_IN/.test(r.untertyp) || /TRANSFER_OUT/.test(r.untertyp)) {
+        const ein = /TRANSFER_IN/.test(r.untertyp);
+        const partner = uebertraege.find((x) => x !== r && x.isin === r.isin && Math.abs(x.stueck - r.stueck) < 1e-6 && /TRANSFER_(IN|OUT)/.test(x.untertyp) && x.untertyp !== r.untertyp);
+        trades.push(trade({ datum: r.datum, typ: ein ? 'einlieferung' : 'auslieferung', isin: r.isin, name: r.name, stueck: r.stueck, betrag: 0, quelle: 'csv', intern: !!partner }));
+        if (ein && !partner) hinweise.push(`Einlieferung ${r.name} am ${r.datum}: Einstand fehlt im Export, bitte unter „Wertpapier-Buchungen“ ergänzen.`);
+      } else if (/SWAP_OUT/.test(r.untertyp)) {
+        // z. B. Knock-out eines Zertifikats: Ausbuchung ohne Erlös
+        trades.push(trade({ datum: r.datum, typ: 'verkauf', isin: r.isin, name: r.name, stueck: r.stueck, kurs: 0, betrag: Math.max(0, r.betrag || 0), quelle: 'csv' }));
+        hinweise.push(`${r.name}: Ausbuchung am ${r.datum} ohne Erlös (Totalverlust).`);
+      }
+    }
+  }
+  return { trades, hinweise };
+}
+
+// ======================================================================
 // Erkennung
 // ======================================================================
 function erkenneFormat(volltext) {
@@ -520,6 +561,9 @@ function analysiere(seiten, dateiname = '') {
 }
 
 function analysiereCsv(text, dateiname = '') {
+  if (istScalableCsv(text)) {
+    return { datei: dateiname, bank: 'Scalable Capital', art: 'wertpapier', konto: '', korrektur: false, buchungen: [], positionen: [], ...scalableCsv(text) };
+  }
   if (/Kryptowährung/.test(text) && /Transaktionstyp/.test(text)) {
     return { datei: dateiname, bank: 'BSDEX', art: 'wertpapier', konto: '', korrektur: false, buchungen: [], positionen: [], ...bsdexCsv(text) };
   }

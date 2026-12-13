@@ -104,7 +104,7 @@ function renderPruefung() {
   // Abgleich
   const ab = R.abgleich;
   h += karte('Bestand gegen Depotauszug', ab.length ? `<div class="tablewrap"><table><tr><th>Depot</th><th>Wertpapier</th><th>Stichtag</th><th class="num">Auszug</th><th class="num">berechnet</th><th class="num">Differenz</th><th></th></tr>
-    ${ab.map((a) => `<tr><td>${esc(a.ordner)}</td><td>${esc(a.name || a.isin)}</td><td>${dat(a.datum)}</td><td class="num">${stk(a.auszug)}</td><td class="num">${stk(a.berechnet)}</td><td class="num ${a.ok ? '' : 'neg'}">${a.ok ? '' : stk(a.diff)}</td><td>${a.ok ? '<span class="badge">✓ stimmt</span>' : '<span class="badge warn">⚠ Abweichung</span>'}</td></tr>`).join('')}</table></div>
+    ${ab.map((a) => `<tr><td>${esc(a.ordner)}</td><td>${esc(a.name || a.isin)}${a.weitere && a.weitere.length ? `<div class="small muted">inkl. ${esc(a.weitere.join(', '))}</div>` : ''}</td><td>${dat(a.datum)}</td><td class="num">${stk(a.auszug)}</td><td class="num">${stk(a.berechnet)}</td><td class="num ${a.ok ? '' : 'neg'}">${a.ok ? '' : stk(a.diff)}</td><td>${a.ok ? '<span class="badge">✓ stimmt</span>' : a.unsicher ? '<span class="badge">Stichtage verschieden</span>' : '<span class="badge warn">⚠ Abweichung</span>'}</td></tr>`).join('')}</table></div>
     ${methode('Zu jedem Depotauszug wird der Bestand aus allen Buchungen bis zum Stichtag berechnet. Abweichungen über 0,001 Anteile werden gemeldet – meist fehlt dann eine Abrechnung oder ein Kontoauszug. Stückzahlen aus Scalable-Kontoauszügen (nur 2 Nachkommastellen) werden vorher an den Depotauszug angeglichen.')}` : '<p class="muted">Noch keine Depotauszüge eingelesen.</p>');
   const hin = [...R.hinweise];
   if (R.luecken.length || hin.length || R.kartenFehlend.length) {

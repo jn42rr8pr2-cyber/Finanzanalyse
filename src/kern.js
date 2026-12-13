@@ -196,9 +196,19 @@
         const t = { ...t0, ordner: e.ordner, datei: e.hash };
         t.id = hash(tradeSchluessel(t) + '|' + e.hash);
         // gleiche Buchung schon vorhanden?
-        const gleich = bestand.trades.find((x) => x.ordner === t.ordner && x.isin === t.isin && x.typ === t.typ && Math.abs(Math.abs(x.betrag || 0) - Math.abs(t.betrag || 0)) < 0.011 && Math.abs(tageZwischen(x.datum, t.datum)) <= 4 && (x.typ !== 'kauf' && x.typ !== 'verkauf' || Math.abs((x.stueck || 0) - (t.stueck || 0)) < 0.02 * Math.max(1, x.stueck || 0)));
+        // CSV-Exporte (Scalable) nennen den Betrag ohne Ordergebühr → größere Toleranz, dafür gleiche Stückzahl
+        const mitCsv = (x) => x.quelle === 'csv' || t.quelle === 'csv';
+        const gleich = bestand.trades.find((x) => x.ordner === t.ordner && x.isin === t.isin && x.typ === t.typ && Math.abs(Math.abs(x.betrag || 0) - Math.abs(t.betrag || 0)) < (mitCsv(x) && x.quelle !== t.quelle ? 1.5 : 0.011) && Math.abs(tageZwischen(x.datum, t.datum)) <= 4 && (x.typ !== 'kauf' && x.typ !== 'verkauf' || Math.abs((x.stueck || 0) - (t.stueck || 0)) < (mitCsv(x) && x.quelle !== t.quelle ? 0.006 : 0.02 * Math.max(1, x.stueck || 0))));
+        if (gleich && mitCsv(gleich) && gleich.quelle !== t.quelle && gleich.quelle !== 'abrechnung' && t.quelle !== 'abrechnung') {
+          // Kontoauszug + CSV: Betrag (mit Gebühren) vom Kontoauszug, genaue Stückzahl und Sparplan-Kennung aus der CSV
+          const csv = t.quelle === 'csv' ? t : gleich; const ka = t.quelle === 'csv' ? gleich : t;
+          const stueck = csv.stueck || ka.stueck;
+          Object.assign(gleich, { ...ka, id: gleich.id, datei: gleich.datei, stueck, stueckGenau: true, naeherung: false, sparplan: !!(csv.sparplan || ka.sparplan), kurs: stueck ? Math.abs(ka.betrag || 0) / stueck : ka.kurs, mitCsv: true });
+          bericht.naeherungErsetzt++;
+          continue;
+        }
         if (gleich) {
-          const rang = (z) => (z.quelle === 'abrechnung' ? 2 : 1) - (z.naeherung ? 0.5 : 0);
+          const rang = (z) => (z.quelle === 'abrechnung' ? 2 : z.quelle === 'csv' ? 1.5 : 1) - (z.naeherung ? 0.5 : 0);
           if (rang(t) > rang(gleich)) { Object.assign(gleich, t, { id: gleich.id }); bericht.naeherungErsetzt++; }
           continue;
         }
@@ -244,16 +254,37 @@
   }
 
   // Abgleich: Bestand zu jedem Stichtag gegen Depotauszug
-  function abgleich(trades, bestaende) {
+  function abgleich(trades, bestaende, dateien = {}) {
     const out = [];
     const seen = new Set();
-    for (const p of [...bestaende].sort((a, b) => (a.datum || '').localeCompare(b.datum || ''))) {
-      if (p.stueck == null || !p.isin) continue;
+    const bank = (p) => (dateien[p.datei] || {}).bank || '';
+    const sortiert = [...bestaende].filter((p) => p.stueck != null && p.isin).sort((a, b) => (a.datum || '').localeCompare(b.datum || ''));
+    for (const p of sortiert) {
       const key = p.ordner + p.isin + p.datum;
       if (seen.has(key)) continue; seen.add(key);
       const ist = trades.filter((t) => t.ordner === p.ordner && t.isin === p.isin && t.datum <= p.datum).reduce((s, t) => s + stueckWirkung(t), 0);
-      const diff = p.stueck - ist;
-      out.push({ ordner: p.ordner, isin: p.isin, name: p.name, datum: p.datum, auszug: p.stueck, berechnet: Math.round(ist * 1e6) / 1e6, diff: Math.round(diff * 1e6) / 1e6, ok: Math.abs(diff) <= 0.001 });
+      // Zwei Depots in einem Ordner (z. B. Baader und Scalable Bank während des Wechsels): letzten Auszug des anderen Depots (≤ 100 Tage alt) dazurechnen
+      let auszug = p.stueck; const weitere = [];
+      if (bank(p)) {
+        const andere = {};
+        for (const q of sortiert) if (q.ordner === p.ordner && q.isin === p.isin && bank(q) && bank(q) !== bank(p) && q.datum <= p.datum && tageZwischen(q.datum, p.datum) <= 100) andere[bank(q)] = q;
+        for (const [b, q] of Object.entries(andere)) { auszug += q.stueck; weitere.push(`${b} ${q.datum.split('-').reverse().join('.')}`); }
+      }
+      let diff = auszug - ist;
+      // Depotwechsel im selben Ordner: Stücke, die erst später aus dem alten Depot ausgeliefert und hier eingeliefert werden
+      if (Math.abs(diff) > 0.001) {
+        const ts = trades.filter((t) => t.ordner === p.ordner && t.isin === p.isin);
+        const wechsel = ts.filter((a) => a.typ === 'auslieferung' && a.datum > p.datum && ts.some((e) => e.typ === 'einlieferung' && Math.abs((e.stueck || 0) - (a.stueck || 0)) < 0.001 && e.datum >= a.datum && tageZwischen(a.datum, e.datum) <= 30));
+        const menge = wechsel.reduce((x, a) => x + (a.stueck || 0), 0);
+        if (wechsel.length && Math.abs(diff + menge) <= 0.001) {
+          auszug += menge; diff += menge;
+          weitere.push(`${String(Math.round(menge * 1000) / 1000).replace('.', ',')} Stück im bisherigen Depot bis zum Wechsel am ${wechsel[0].datum.split('-').reverse().join('.')}`);
+        }
+      }
+      const ok = Math.abs(diff) <= 0.001;
+      out.push({ ordner: p.ordner, isin: p.isin, name: p.name, datum: p.datum, auszug: Math.round(auszug * 1e6) / 1e6, berechnet: Math.round(ist * 1e6) / 1e6, diff: Math.round(diff * 1e6) / 1e6, ok, weitere,
+        // Stichtage der beiden Depots verschieden: Abweichung kann aus Käufen dazwischen kommen
+        unsicher: !ok && weitere.length > 0 });
     }
     return out;
   }
@@ -871,7 +902,7 @@
       positionen: fk.positionen, verkaeufe: fk.verkaeufe, depots, depotSummen, gesamt, wertpapiere,
       letzte12: letzte12(depotTrades, fk.verkaeufe, heute),
       kinder, kinderVerkaeufe: fKinder.verkaeufe,
-      abgleich: abgleich(trades, bestand.bestaende),
+      abgleich: abgleich(trades, bestand.bestaende, bestand.dateien),
       luecken: lk,
       hinweise: [...fk.hinweise, ...fKinder.hinweise, ...ang.hinweise, ...Object.entries((bestand.kurseOnline && bestand.kurseOnline.fehler) || {}).map(([isin, f]) => `Kein Online-Kurs für ${isin}: ${f}`)],
       buchungen: kat.buchungen, kartenFehlend: kat.kartenFehlend,
