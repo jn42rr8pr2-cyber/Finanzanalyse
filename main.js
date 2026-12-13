@@ -1,5 +1,5 @@
 // Finanzanalyse – Hauptprozess (Electron). Alle Daten bleiben lokal.
-const { app, BrowserWindow, ipcMain, dialog, shell, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, session, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -85,6 +85,24 @@ handle('export-speichern', async (text, ordner) => {
   if (r.canceled || !r.filePath) return null;
   fs.writeFileSync(r.filePath, text);
   return r.filePath;
+});
+// ---------- Automatischer iPhone-Export (Passwort im System-Schlüsselbund verschlüsselt) ----------
+const autoDatei = () => path.join(app.getPath('userData'), 'iphone-auto-export.json');
+const autoLesen = () => { try { return JSON.parse(fs.readFileSync(autoDatei(), 'utf8')); } catch { return null; } };
+handle('auto-export-einrichten', async (pw, pfad) => {
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Der System-Schlüsselbund ist nicht verfügbar.');
+  fs.writeFileSync(autoDatei(), JSON.stringify({ pfad, pw: safeStorage.encryptString(pw).toString('base64') }));
+  return pfad;
+});
+handle('auto-export-status', async () => { const a = autoLesen(); return a ? { pfad: a.pfad } : null; });
+handle('auto-export-aus', async () => { try { fs.unlinkSync(autoDatei()); } catch {} return true; });
+handle('auto-export-schreiben', async (inhalt) => {
+  const a = autoLesen(); if (!a) return null;
+  if (!fs.existsSync(path.dirname(a.pfad))) throw new Error('Ordner für den iPhone-Export nicht gefunden: ' + path.dirname(a.pfad));
+  const pw = safeStorage.decryptString(Buffer.from(a.pw, 'base64'));
+  const text = await require('./src/tresor').verschluessele(inhalt, pw);
+  const tmp = a.pfad + '.tmp'; fs.writeFileSync(tmp, text); fs.renameSync(tmp, a.pfad);
+  return a.pfad;
 });
 handle('text-speichern', async (text, name) => {
   const r = await dialog.showSaveDialog(win, { title: 'Exportieren', defaultPath: path.join(app.getPath('documents'), name || 'Export.csv') });

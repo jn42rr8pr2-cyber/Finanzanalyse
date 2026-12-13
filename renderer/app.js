@@ -64,10 +64,17 @@ async function einlesen(alles = false) {
     toast(r.ergebnisse.length ? `${bericht.neu.length} neue Dokumente, ${bericht.buchungen} Buchungen, ${bericht.trades} Wertpapier-Buchungen.` : 'Keine neuen Unterlagen.');
   } catch (e) { toast('Fehler: ' + e.message); }
   finally { $('btnEinlesen').disabled = false; $('fortschritt').textContent = ''; }
+  await autoExport();
 }
 window.api.onFortschritt((d) => { $('fortschritt').textContent = d.text || `Lese ${d.i}/${d.n} …`; });
 
 // Kurse online (Börse Frankfurt, Bitcoin über Kraken)
+// Automatischer iPhone-Export nach Einlesen und Kursabruf (nur wenn eingerichtet)
+async function autoExport() {
+  try { const pfad = await call('auto-export-schreiben', Tresor.exportInhalt(B)); if (pfad) $('fortschritt').textContent = 'iPhone-Export aktualisiert'; }
+  catch (e) { toast('iPhone-Export: ' + e.message); }
+}
+
 async function kurseHolen(still = false) {
   if (!B.einst || B.einst.online === false) { if (!still) toast('Online-Kurse sind in den Einstellungen ausgeschaltet.'); return; }
   const heute = new Date().toISOString().slice(0, 10);
@@ -84,6 +91,7 @@ async function kurseHolen(still = false) {
     if (!still || nF) toast(`Kurse aktualisiert: ${nOk}` + (nF ? `, ohne Kurs: ${nF} (siehe Prüfbericht)` : ''));
   } catch (e) { toast('Kurse: ' + e.message); }
   finally { $('btnKurse').disabled = false; $('fortschritt').textContent = ''; }
+  await autoExport();
 }
 
 // ======================================================================
@@ -496,7 +504,7 @@ function renderEinst() {
     ${Object.keys(syms).length ? `<table class="katliste"><tr><th>ISIN</th><th>Kürzel bei EODHD</th></tr>${Object.entries(syms).map(([i, v]) => `<tr><td>${esc(i)}</td><td><input data-sym="${esc(i)}" value="${esc(v)}"></td></tr>`).join('')}</table><p class="small muted">Kürzel ändern, z. B. EUNL.XETRA statt EUNL.F. Leeren = neu suchen.</p>` : ''}`);
   h += karte('Hebel-ETFs', `<p><input id="hebel" value="${esc(B.hebel.join(', '))}" style="width:400px"> <span class="small muted">ISINs, die als Hebel-ETF markiert werden</span></p>`);
   h += karte('Daten', `<p>Alle Daten liegen nur auf diesem Rechner. Ins Internet geht das Programm nur für Kurse (siehe oben).</p>
-    <p><button id="iphoneExport" class="primary">Für iPhone exportieren …</button> <button id="sichern">Sicherung speichern …</button> <button id="laden">Sicherung laden …</button> <button id="datenordner">Datenordner zeigen</button> <button id="zuruecksetzen">Eingelesene Daten löschen …</button></p>`);
+    <p><button id="iphoneExport" class="primary">Für iPhone exportieren …</button> <span id="autoStatus" class="small muted"></span> <button id="sichern">Sicherung speichern …</button> <button id="laden">Sicherung laden …</button> <button id="datenordner">Datenordner zeigen</button> <button id="zuruecksetzen">Eingelesene Daten löschen …</button></p>`);
   return h;
 }
 
@@ -511,6 +519,7 @@ function render() {
   const scroll = $('main').scrollTop;
   $('main').innerHTML = subnav() + fn();
   $('main').scrollTop = scroll;
+  if ($('autoStatus')) call('auto-export-status').then((a) => { if ($('autoStatus')) $('autoStatus').innerHTML = a ? `Automatisch aktualisiert: ${esc(a.pfad)} · <button class="link" id="autoAus">ausschalten</button>` : ''; }).catch(() => {});
   const n = Object.keys(B.dateien).length;
   $('stand').textContent = n ? `${n} Dokumente · ${B.buchungen.length} Buchungen · ${B.trades.length} Wertpapier-Buchungen` : '';
 }
@@ -568,17 +577,20 @@ $('main').addEventListener('click', async (e) => {
   }
   if (e.target.id === 'iphoneExport') {
     const f = await dialog(`<h2>Export für das iPhone</h2><p class="small">Die Datei wird mit deinem Passwort verschlüsselt (AES-256). Leg sie in iCloud Drive und öffne sie in der Web-App auf dem iPhone. Ohne das Passwort ist sie nicht lesbar – es wird nirgends gespeichert.</p>
-      <p><label>Passwort <input type="password" name="pw1" autocomplete="new-password"></label></p><p><label>Wiederholen <input type="password" name="pw2" autocomplete="new-password"></label></p>`, [['Abbrechen', null], ['Exportieren', 'form', true]]);
+      <p><label>Passwort <input type="password" name="pw1" autocomplete="new-password"></label></p><p><label>Wiederholen <input type="password" name="pw2" autocomplete="new-password"></label></p>
+      <p><label><input type="checkbox" name="auto" checked> Nach jedem Einlesen und Kursabruf automatisch aktualisieren</label></p><p class="small muted">Dafür wird das Passwort verschlüsselt im System-Schlüsselbund dieses Rechners gespeichert (Windows: Anmeldekonto, Mac: Schlüsselbund). Die Datei wird dann immer am selben Ort überschrieben.</p>`, [['Abbrechen', null], ['Exportieren', 'form', true]]);
     if (!f) return;
     if (f.pw1 !== f.pw2) return toast('Die Passwörter stimmen nicht überein.');
     try {
       toast('Verschlüssele …');
       const text = await Tresor.verschluessele(Tresor.exportInhalt(B), f.pw1);
       const pfad = await call('export-speichern', text, B.ordner);
-      if (pfad) toast('Gespeichert: ' + pfad);
+      if (pfad && f.auto) { await call('auto-export-einrichten', f.pw1, pfad); render(); }
+      if (pfad) toast('Gespeichert: ' + pfad + (f.auto ? ' · wird ab jetzt automatisch aktualisiert' : ''));
     } catch (err) { toast(err.message); }
     return;
   }
+  if (e.target.id === 'autoAus') { await call('auto-export-aus'); render(); toast('Automatischer iPhone-Export ausgeschaltet.'); return; }
   if (e.target.id === 'sichern') { const f = await call('sicherung-speichern', B); if (f) toast('Gespeichert: ' + f); return; }
   if (e.target.id === 'laden') { const d2 = await call('sicherung-laden'); if (d2 && d2.dateien) { B = migriere(d2); geaendert(); render(); toast('Sicherung geladen.'); } return; }
   if (e.target.id === 'datenordner') return call('datenordner');

@@ -46,6 +46,7 @@
         case 'daten-laden': return daten;
         case 'daten-speichern': return true; // nur lesen: Änderungen gelten bis zum Sperren
         case 'standard-ordner': return null;
+        case 'auto-export-status': case 'auto-export-schreiben': return null;
         case 'link-oeffnen': window.open(a[0], '_blank', 'noopener'); return true;
         case 'kurse-online': throw new Error('Kurse aktualisierst du in der Desktop-App.');
         default: return nurDesktop();
