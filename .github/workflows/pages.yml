@@ -3,7 +3,7 @@ name: iPhone-Web-App veröffentlichen
 on:
   workflow_dispatch:
   push:
-    branches: ['claude/**']
+    branches: ['claude/project-thread-w03op5']   # nur dieser Branch darf nach github-pages
     paths: ['web/**', 'renderer/**', 'src/**', 'scripts/web-bauen.sh', 'package.json', '.github/workflows/pages.yml']
 
 permissions:
