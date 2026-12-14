@@ -1,5 +1,5 @@
 // Finanzanalyse – Hauptprozess (Electron). Alle Daten bleiben lokal.
-const { app, BrowserWindow, ipcMain, dialog, shell, session, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, session, safeStorage, systemPreferences, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -53,6 +53,9 @@ app.whenReady().then(() => {
   // Kein Netzwerkzugriff aus dem Fenster heraus
   session.defaultSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: /^https?:/i.test(d.url) }));
   createWindow();
+  // Beim Sperren des Macs oder im Ruhezustand wieder sperren
+  powerMonitor.on('lock-screen', sperren);
+  powerMonitor.on('suspend', sperren);
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
@@ -69,11 +72,29 @@ app.on('web-contents-created', (_e, wc) => {
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
 });
 
+// ---------- Touch ID (nur macOS) ----------
+const sperrDatei = () => path.join(app.getPath('userData'), 'sperre.json');
+const touchVerfuegbar = () => process.platform === 'darwin' && systemPreferences.canPromptTouchID();
+const touchAn = () => { try { return JSON.parse(fs.readFileSync(sperrDatei(), 'utf8')).touchId !== false; } catch { return true; } };
+let entsperrt = false;
+const OHNE_SPERRE = new Set(['entsperren', 'sperre-status']);
+function sperren() { if (!touchVerfuegbar() || !touchAn()) return; entsperrt = false; if (win && !win.isDestroyed()) win.reload(); }
+
 const handle = (name, fn) => ipcMain.handle(name, async (e, ...args) => {
   if (!vomFenster(e)) return { ok: false, error: 'Nicht erlaubt' };
+  if (!entsperrt && !OHNE_SPERRE.has(name)) return { ok: false, error: 'Gesperrt' };
   try { return { ok: true, data: await fn(...args) }; }
   catch (err) { return { ok: false, error: err.message || String(err) }; }
 });
+
+handle('sperre-status', async () => ({ verfuegbar: touchVerfuegbar(), an: touchAn(), entsperrt }));
+handle('entsperren', async () => {
+  if (entsperrt) return true;
+  if (touchVerfuegbar() && touchAn()) await systemPreferences.promptTouchID('die Finanzdaten zu öffnen');
+  entsperrt = true;
+  return true;
+});
+handle('sperre-setzen', async (an) => { fs.writeFileSync(sperrDatei(), JSON.stringify({ touchId: !!an })); return !!an; });
 
 // ---------- Daten ----------
 handle('daten-laden', async () => {

@@ -2,6 +2,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 // Nur diese Funktionen des Hauptprozesses sind für die Oberfläche freigegeben.
 const ERLAUBT = new Set([
+  'entsperren',
+  'sperre-status',
+  'sperre-setzen',
   'daten-laden',
   'daten-speichern',
   'datenordner',

@@ -504,7 +504,7 @@ function renderEinst() {
     ${Object.keys(syms).length ? `<table class="katliste"><tr><th>ISIN</th><th>Kürzel bei EODHD</th></tr>${Object.entries(syms).map(([i, v]) => `<tr><td>${esc(i)}</td><td><input data-sym="${esc(i)}" value="${esc(v)}"></td></tr>`).join('')}</table><p class="small muted">Kürzel ändern, z. B. EUNL.XETRA statt EUNL.F. Leeren = neu suchen.</p>` : ''}`);
   h += karte('Hebel-ETFs', `<p><input id="hebel" value="${esc(B.hebel.join(', '))}" style="width:400px"> <span class="small muted">ISINs, die als Hebel-ETF markiert werden</span></p>`);
   h += karte('Daten', `<p>Alle Daten liegen nur auf diesem Rechner. Ins Internet geht das Programm nur für Kurse (siehe oben).</p>
-    <p><button id="iphoneExport" class="primary">Für iPhone exportieren …</button> <span id="autoStatus" class="small muted"></span> <button id="sichern">Sicherung speichern …</button> <button id="laden">Sicherung laden …</button> <button id="datenordner">Datenordner zeigen</button> <button id="zuruecksetzen">Eingelesene Daten löschen …</button></p>`);
+    <p><span id="touchZeile"></span><button id="iphoneExport" class="primary">Für iPhone exportieren …</button> <span id="autoStatus" class="small muted"></span> <button id="sichern">Sicherung speichern …</button> <button id="laden">Sicherung laden …</button> <button id="datenordner">Datenordner zeigen</button> <button id="zuruecksetzen">Eingelesene Daten löschen …</button></p>`);
   return h;
 }
 
@@ -519,6 +519,7 @@ function render() {
   const scroll = $('main').scrollTop;
   $('main').innerHTML = subnav() + fn();
   $('main').scrollTop = scroll;
+  if ($('touchZeile')) call('sperre-status').then((t) => { if (t && t.verfuegbar && $('touchZeile')) $('touchZeile').innerHTML = `<label style="display:block;margin-bottom:8px"><input type="checkbox" id="touchAn" ${t.an ? 'checked' : ''}> Beim Start und nach dem Sperren des Macs mit Touch ID entsperren</label>`; }).catch(() => {});
   if ($('autoStatus')) call('auto-export-status').then((a) => { if ($('autoStatus')) $('autoStatus').innerHTML = a ? `Automatisch aktualisiert: ${esc(a.pfad)} · <button class="link" id="autoAus">ausschalten</button>` : ''; }).catch(() => {});
   const n = Object.keys(B.dateien).length;
   $('stand').textContent = n ? `${n} Dokumente · ${B.buchungen.length} Buchungen · ${B.trades.length} Wertpapier-Buchungen` : '';
@@ -605,6 +606,7 @@ $('main').addEventListener('change', (e) => {
   const d = e.target.dataset; const v = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
   if (d.kat) { B.manuell.kategorie[d.kat] = v; geaendert(); return render(); }
   if (d.aus) { ui.depotAus[d.aus] = !v; return render(); }
+  if (e.target.id === 'touchAn') { call('sperre-setzen', v).then(() => toast(v ? 'Touch ID ist eingeschaltet.' : 'Touch ID ist ausgeschaltet.')); return; }
   if (e.target.id === 'eodhdKey') { B.einst.eodhdKey = v.trim(); geaendert(false); kurseHolen(false); return; }
   if (d.sym) { if (v.trim()) B.einst.symbole[d.sym] = v.trim(); else delete B.einst.symbole[d.sym]; if (B.online) delete B.online[d.sym]; geaendert(false); return; }
   if (e.target.id === 'lookKinder') { ui.lookKinder = v; return render(); }
@@ -668,8 +670,24 @@ $('btnTheme').onclick = () => {
 };
 
 // ================= START =================
+async function entsperren() {
+  const st = await call('sperre-status').catch(() => null);
+  if (!st || !st.verfuegbar || !st.an || st.entsperrt) return call('entsperren');
+  const sp = document.createElement('div'); sp.id = 'sperre';
+  sp.innerHTML = '<div><div style="font-size:48px">🔒</div><h2>Finanzanalyse ist gesperrt</h2><p class="muted" id="sperreText">Mit Touch ID entsperren.</p><p><button class="primary" id="sperreKnopf">Mit Touch ID entsperren</button></p></div>';
+  document.body.appendChild(sp);
+  for (;;) {
+    try { await call('entsperren'); sp.remove(); return; }
+    catch (e) {
+      $('sperreText').textContent = 'Nicht entsperrt. Erneut versuchen?';
+      await new Promise((r) => { $('sperreKnopf').onclick = r; });
+    }
+  }
+}
+
 (async () => {
   let d;
+  await entsperren();
   try { d = await call('daten-laden'); }
   catch (e) { document.body.textContent = e.message; document.body.style.padding = '40px'; return; }
   B = d ? migriere(d) : Kern.neuerBestand();
