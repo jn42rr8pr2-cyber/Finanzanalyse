@@ -1,6 +1,32 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Nur diese Funktionen des Hauptprozesses sind für die Oberfläche freigegeben.
+const ERLAUBT = new Set([
+  'daten-laden',
+  'daten-speichern',
+  'datenordner',
+  'sicherung-speichern',
+  'export-speichern',
+  'auto-export-einrichten',
+  'auto-export-status',
+  'auto-export-aus',
+  'auto-export-schreiben',
+  'text-speichern',
+  'sicherung-laden',
+  'kurse-online',
+  'asset-suche',
+  'standard-ordner',
+  'ordner-waehlen',
+  'ordner-einlesen',
+  'rohtext',
+  'datei-oeffnen',
+  'link-oeffnen',
+  'datei-zeigen',
+  'export-pdf'
+]);
+
 const call = async (name, ...args) => {
+  if (!ERLAUBT.has(name)) throw new Error('Unbekannte Funktion: ' + name);
   const r = await ipcRenderer.invoke(name, ...args);
   if (!r.ok) throw new Error(r.error);
   return r.data;

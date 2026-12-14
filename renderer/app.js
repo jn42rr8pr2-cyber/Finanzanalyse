@@ -669,7 +669,9 @@ $('btnTheme').onclick = () => {
 
 // ================= START =================
 (async () => {
-  const d = await call('daten-laden');
+  let d;
+  try { d = await call('daten-laden'); }
+  catch (e) { document.body.textContent = e.message; document.body.style.padding = '40px'; return; }
   B = d ? migriere(d) : Kern.neuerBestand();
   if (!B.ordner) B.ordner = await call('standard-ordner');
   neuRechnen();

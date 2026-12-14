@@ -32,14 +32,18 @@ function holdingsLesen(f, bytes, datei) {
 }
 
 let win;
+// Daten liegen verschlüsselt (Schlüssel im System-Schlüsselbund: Mac-Schlüsselbund bzw. Windows-Anmeldekonto).
+// finanzdaten.json ist das alte, unverschlüsselte Format und wird beim ersten Speichern ersetzt.
 const datenDatei = () => path.join(app.getPath('userData'), 'finanzdaten.json');
+const datenDateiVerschl = () => path.join(app.getPath('userData'), 'finanzdaten.enc');
+let ladenFehlgeschlagen = false;
 
 function createWindow() {
   win = new BrowserWindow({
     width: 1440, height: 920, minWidth: 1050, minHeight: 680,
     title: 'Finanzanalyse',
     icon: path.join(__dirname, 'renderer', 'icon.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
   win.setMenuBarVisibility(false);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
@@ -53,20 +57,46 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 
-const handle = (name, fn) => ipcMain.handle(name, async (_e, ...args) => {
+// ---------- Sicherheit ----------
+// Nur die eigene Oberfläche (renderer/index.html im Hauptframe) darf den Hauptprozess aufrufen.
+const vomFenster = (e) => {
+  const f = e.senderFrame;
+  return !!f && !f.parent && /^file:\/\/.*\/renderer\/index\.html$/.test(f.url.split(/[?#]/)[0]);
+};
+// Keine Navigation weg von der App, keine neuen Fenster.
+app.on('web-contents-created', (_e, wc) => {
+  wc.on('will-navigate', (ev, url) => { if (url !== wc.getURL()) ev.preventDefault(); });
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+});
+
+const handle = (name, fn) => ipcMain.handle(name, async (e, ...args) => {
+  if (!vomFenster(e)) return { ok: false, error: 'Nicht erlaubt' };
   try { return { ok: true, data: await fn(...args) }; }
   catch (err) { return { ok: false, error: err.message || String(err) }; }
 });
 
 // ---------- Daten ----------
-handle('daten-laden', async () => (fs.existsSync(datenDatei()) ? JSON.parse(fs.readFileSync(datenDatei(), 'utf8')) : null));
+handle('daten-laden', async () => {
+  try {
+    if (fs.existsSync(datenDateiVerschl())) return JSON.parse(safeStorage.decryptString(fs.readFileSync(datenDateiVerschl())));
+    return fs.existsSync(datenDatei()) ? JSON.parse(fs.readFileSync(datenDatei(), 'utf8')) : null;
+  } catch {
+    ladenFehlgeschlagen = true; // nichts überschreiben
+    throw new Error('Die gespeicherten Daten konnten nicht entschlüsselt werden. Bitte das Programm neu starten und den Zugriff auf den Schlüsselbund erlauben. Es wurde nichts verändert.');
+  }
+});
 handle('daten-speichern', async (d) => {
-  const tmp = datenDatei() + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(d));
-  fs.renameSync(tmp, datenDatei());
+  if (ladenFehlgeschlagen) throw new Error('Speichern gesperrt, weil die vorhandenen Daten nicht gelesen werden konnten.');
+  const json = JSON.stringify(d);
+  const verschl = safeStorage.isEncryptionAvailable();
+  const ziel = verschl ? datenDateiVerschl() : datenDatei();
+  const tmp = ziel + '.tmp';
+  fs.writeFileSync(tmp, verschl ? safeStorage.encryptString(json) : json, { mode: 0o600 });
+  fs.renameSync(tmp, ziel);
+  if (verschl) fs.rmSync(datenDatei(), { force: true }); // alte Klartext-Datei entfernen
   return true;
 });
-handle('datenordner', async () => { shell.showItemInFolder(datenDatei()); return true; });
+handle('datenordner', async () => { shell.showItemInFolder(fs.existsSync(datenDateiVerschl()) ? datenDateiVerschl() : datenDatei()); return true; });
 
 handle('sicherung-speichern', async (d, name) => {
   const r = await dialog.showSaveDialog(win, {
@@ -91,7 +121,7 @@ const autoDatei = () => path.join(app.getPath('userData'), 'iphone-auto-export.j
 const autoLesen = () => { try { return JSON.parse(fs.readFileSync(autoDatei(), 'utf8')); } catch { return null; } };
 handle('auto-export-einrichten', async (pw, pfad) => {
   if (!safeStorage.isEncryptionAvailable()) throw new Error('Der System-Schlüsselbund ist nicht verfügbar.');
-  fs.writeFileSync(autoDatei(), JSON.stringify({ pfad, pw: safeStorage.encryptString(pw).toString('base64') }));
+  fs.writeFileSync(autoDatei(), JSON.stringify({ pfad, pw: safeStorage.encryptString(pw).toString('base64') }), { mode: 0o600 });
   return pfad;
 });
 handle('auto-export-status', async () => { const a = autoLesen(); return a ? { pfad: a.pfad } : null; });
@@ -200,7 +230,8 @@ handle('rohtext', async (f) => {
   const s = await pdfZeilen(fs.readFileSync(f));
   return s.map((z, i) => `--- Seite ${i + 1} ---\n` + z.join('\n')).join('\n');
 });
-handle('datei-oeffnen', async (f) => { if (f && fs.existsSync(f)) await shell.openPath(f); return true; });
+// Nur Bank-Unterlagen öffnen (shell.openPath würde auch Programme starten)
+handle('datei-oeffnen', async (f) => { if (typeof f === 'string' && /\.(pdf|csv|xlsx?)$/i.test(f) && fs.existsSync(f)) await shell.openPath(f); return true; });
 handle('link-oeffnen', async (u) => { if (/^https:\/\/[\w.-]+\//i.test(u)) await shell.openExternal(u); return true; });
 handle('datei-zeigen', async (f) => { if (f && fs.existsSync(f)) shell.showItemInFolder(f); return true; });
 
@@ -208,7 +239,7 @@ handle('datei-zeigen', async (f) => { if (f && fs.existsSync(f)) shell.showItemI
 handle('export-pdf', async (html, baseName) => {
   const r = await dialog.showSaveDialog(win, { title: 'Bericht als PDF speichern', defaultPath: path.join(app.getPath('documents'), `${baseName}.pdf`), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
   if (r.canceled || !r.filePath) return null;
-  const pw = new BrowserWindow({ show: false, webPreferences: { javascript: false } });
+  const pw = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true } });
   try {
     await pw.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
     fs.writeFileSync(r.filePath, await pw.webContents.printToPDF({ pageSize: 'A4', printBackground: true, margins: { top: 0.5, bottom: 0.5, left: 0.5, right: 0.5 } }));
