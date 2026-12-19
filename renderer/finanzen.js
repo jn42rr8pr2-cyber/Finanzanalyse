@@ -265,13 +265,16 @@ function steuerKontext() {
   const opt = { teilfreistellung: 0.3, tf: st.tf || {}, kist: (st.kirchensteuer || 0) / 100, endFaktor: 1 + (st.vpRest || 0) };
   const vp = Analyse.vorabpauschale(R.depotTrades, R.reihe, jahr, R.heute, opt);
   const vpVor = Analyse.vorabpauschale(R.depotTrades, R.reihe, jahr - 1, R.heute, opt);
-  const genutzt = Analyse.freibetragGenutzt(R.depotTrades, R.verkaeufe, vpVor, jahr, opt);
+  const geschaetzt = Analyse.freibetragGenutzt(R.depotTrades, R.verkaeufe, vpVor, jahr, opt);
+  // Wert laut Bank (von Hand eingetragen) geht vor die Schätzung, gilt nur im eingetragenen Jahr
+  const ist = (B.einst.fsaIst && B.einst.fsaIst.jahr === jahr) ? B.einst.fsaIst.werte || {} : {};
+  const genutzt = { ...geschaetzt }; for (const [o, v] of Object.entries(ist)) genutzt[o] = v;
   const freibetrag = st.pauschbetrag ?? 2000;
   const fsa = B.einst.fsa || {};
   const ordner = [...new Set([...R.depotTrades.map((t) => t.ordner), ...Object.keys(fsa)])].filter((o) => o !== 'BSDEX');
   const name = (o) => (B.konten.find((k) => k.ordner === o) || {}).name || o;
   const satz = Analyse.steuersatz(opt.kist);
-  return { st, jahr, opt, vp, vpVor, genutzt, freibetrag, fsa, ordner, name, satz };
+  return { st, jahr, opt, vp, vpVor, genutzt, geschaetzt, ist, freibetrag, fsa, ordner, name, satz };
 }
 function steuerEinstellungen(K, mitPrognose) {
   const st = K.st;
@@ -296,11 +299,11 @@ function renderSteuern() {
     ${kpi('Freistellungsaufträge', eur(zugeteilt, true), zugeteilt > freibetrag ? 'mehr als der Freibetrag!' : zugeteilt < freibetrag ? eur(freibetrag - zugeteilt, true) + ' nicht verteilt' : 'voll verteilt', zugeteilt > freibetrag ? 'neg' : '')}
     ${kpi(`Steuer ${jahr} (geschätzt)`, eur(ueber * K.satz, true), `auf ${eur(ueber, true)} über den Aufträgen`, ueber > 0 ? 'neg' : '')}
     ${kpi(`Vorabpauschale ${jahr}`, eur(vp.summe, true), `belastet Januar ${jahr + 1}`)}</div>`;
-  h += karte(`Freistellungsaufträge ${jahr}`, `<p class="small muted">Trag ein, wie viel vom Sparer-Pauschbetrag du jedem Depot zugeteilt hast. „Ausgeschöpft“ ist geschätzt aus realisierten Gewinnen, Ausschüttungen (nach Teilfreistellung) und der Vorabpauschale ${jahr - 1}. Zinsen auf Konten fehlen, rechne sie bei Bedarf mit ein.</p>
-    <table><tr><th>Depot</th><th class="num">Zugeteilt</th><th class="num">Ausgeschöpft</th><th class="num">Verfügbar</th><th></th><th class="num">Steuerfrei realisierbar*</th></tr>
+  h += karte(`Freistellungsaufträge ${jahr}`, `<p class="small muted">Trag ein, wie viel vom Sparer-Pauschbetrag du jedem Depot zugeteilt hast. Den ausgeschöpften Betrag zeigt dein Online-Banking (Freistellungsauftrag). Trag ihn ein, dann rechnet das Programm damit weiter. Ohne Eintrag gilt die Schätzung aus realisierten Gewinnen und Verlusten, Ausschüttungen (nach Teilfreistellung) und der Vorabpauschale ${jahr - 1}. Sie weicht ab, wenn die Bank Zinsen, Verluste oder die Vorabpauschale anders verrechnet hat, z. B. nach einem Depotwechsel.</p>
+    <table><tr><th>Depot</th><th class="num">Zugeteilt</th><th class="num">Ausgeschöpft laut Bank</th><th class="num">Schätzung</th><th class="num">Verfügbar</th><th></th><th class="num">Steuerfrei realisierbar*</th></tr>
     ${ordner.map((o) => { const z = fsa[o] || 0; const g = Math.max(0, genutzt[o] || 0); const frei = Math.max(0, z - g);
-      return `<tr><td>${esc(name(o))}</td><td class="num"><input class="num" data-fsa="${esc(o)}" value="${z ? nf2.format(z) : ''}" placeholder="0,00"> €</td><td class="num">${eur(g, true)}</td><td class="num ${z - g < 0 ? 'neg' : ''}">${z ? eur(z - g, true) : '–'}</td><td style="width:120px"><div class="minibar"><i style="width:${z ? Math.min(100, Math.round(g / z * 100)) : 0}%"></i></div></td><td class="num">${frei ? eur(frei / 0.7, true) : '–'}</td></tr>`; }).join('')}
-    <tr class="sum"><td>Summe</td><td class="num">${eur(zugeteilt, true)}</td><td class="num">${eur(genutztSumme, true)}</td><td class="num">${eur(zugeteilt - genutztSumme, true)}</td><td></td><td></td></tr></table>
+      return `<tr><td>${esc(name(o))}</td><td class="num"><input class="num" data-fsa="${esc(o)}" value="${z ? nf2.format(z) : ''}" placeholder="0,00"> €</td><td class="num"><input class="num" data-fsaist="${esc(o)}" value="${K.ist[o] != null ? nf2.format(K.ist[o]) : ''}" placeholder="–"> €</td><td class="num ${K.ist[o] != null ? 'muted' : ''}">${eur(Math.max(0, K.geschaetzt[o] || 0), true)}</td><td class="num ${z - g < 0 ? 'neg' : ''}">${z ? eur(z - g, true) : '–'}</td><td style="width:120px"><div class="minibar"><i style="width:${z ? Math.min(100, Math.round(g / z * 100)) : 0}%"></i></div></td><td class="num">${frei ? eur(frei / 0.7, true) : '–'}</td></tr>`; }).join('')}
+    <tr class="sum"><td>Summe</td><td class="num">${eur(zugeteilt, true)}</td><td class="num">${eur(genutztSumme, true)}</td><td></td><td class="num">${eur(zugeteilt - genutztSumme, true)}</td><td></td><td></td></tr></table>
     <p class="small muted">* Kursgewinn aus Aktien-ETFs, den du dieses Jahr noch steuerfrei realisieren kannst (verfügbar ÷ 70 % wegen Teilfreistellung), z. B. durch Verkauf und sofortigen Rückkauf. Das hebt den Einstandskurs an und spart später Steuer.</p>` + steuerEinstellungen(K, false));
   h += freibetragNutzen(K, genutzt);
   return h;
@@ -564,6 +567,7 @@ function finanzenInit() {
     if (e.target.id === 'uVergleich') { ui.vergleich = e.target.value; return render(); }
     if (e.target.id === 'posSort') { ui.posSort = e.target.value; return render(); }
     if (d.posaus) { ui.posAus = { ...(ui.posAus || {}), [d.posaus]: !e.target.checked }; return render(); }
+    if (d.fsaist) { const v = zahlDe(e.target.value); const j = +R.heute.slice(0, 4); const a = B.einst.fsaIst && B.einst.fsaIst.jahr === j ? { ...B.einst.fsaIst.werte } : {}; if (Number.isFinite(v) && e.target.value.trim() !== '') a[d.fsaist] = v; else delete a[d.fsaist]; B.einst.fsaIst = { jahr: j, werte: a }; geaendert(false); return render(); }
     if (d.fsa) { const v = zahlDe(e.target.value); B.einst.fsa = { ...(B.einst.fsa || {}) }; if (Number.isFinite(v) && v > 0) B.einst.fsa[d.fsa] = v; else delete B.einst.fsa[d.fsa]; geaendert(false); return render(); }
     if (d.budget) { const v = zahlDe(e.target.value); B.budgets = { ...(B.budgets || {}) }; if (Number.isFinite(v) && v > 0) B.budgets[d.budget] = v; else delete B.budgets[d.budget]; geaendert(false); return render(); }
   });
