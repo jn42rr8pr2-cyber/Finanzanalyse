@@ -341,20 +341,35 @@ function renderSteuerPlanung() {
     return { o, vpJ, a, bedarf: vpJ + a, vpJ1, fsa: fsa[o] || 0 };
   });
   const bedarf = zeilen.reduce((s, z) => s + z.bedarf, 0);
-  // Vorschlag: Freibetrag nach Bedarf verteilen, Rest dorthin, wo die Vorabpauschale des Folgejahres anfällt
-  const f = bedarf > 0 ? Math.min(1, freibetrag / bedarf) : 0;
-  let rest = freibetrag; for (const z of zeilen) { z.vorschlag = Math.floor(z.bedarf * f); rest -= z.vorschlag; }
-  const rest2 = zeilen.reduce((s, z) => s + z.vpJ1, 0);
-  for (const z of zeilen) { const plus = rest2 > 0 ? Math.floor(rest * z.vpJ1 / rest2) : 0; z.vorschlag += plus; }
-  let r3 = freibetrag - zeilen.reduce((s, z) => s + z.vorschlag, 0); if (r3 > 0 && zeilen.length) { const z = [...zeilen].sort((a, b) => b.bedarf + b.vpJ1 - a.bedarf - a.vpJ1)[0]; z.vorschlag += r3; }
-  ui.fsaVorschlag = Object.fromEntries(zeilen.filter((z) => z.vorschlag > 0).map((z) => [z.o, z.vorschlag]));
+  // Vorschläge: Bedarf je Depot auf 50 € aufrunden, Summe immer = Freibetrag
+  const restDepot = st.fsaRest && zeilen.some((z) => z.o === st.fsaRest) ? st.fsaRest : ((zeilen.find((z) => /ing/i.test(z.o)) || zeilen[0] || {}).o);
+  const gewinn = {}; for (const p of R.positionen) if (p.ordner !== 'BSDEX') gewinn[p.ordner] = (gewinn[p.ordner] || 0) + Math.max(0, p.kursgewinn || 0) * (Analyse.istFonds(Analyse.assetklasse(p.isin, p.name)) ? 1 - ((st.tf || {})[p.isin] ?? 0.3) : 1);
+  const verteile = (rest) => {
+    const v = {}; let basis = zeilen.map((z) => [z.o, Math.ceil(z.bedarf / 50 - 1e-9) * 50]);
+    const summe = basis.reduce((s, [, x]) => s + x, 0);
+    if (summe > freibetrag) basis = zeilen.map((z) => [z.o, Math.floor(z.bedarf * freibetrag / bedarf)]);
+    for (const [o, x] of basis) v[o] = x;
+    let r = freibetrag - Object.values(v).reduce((s, x) => s + x, 0);
+    if (r > 0) {
+      if (rest === 'gewinn') {
+        const g = zeilen.map((z) => [z.o, gewinn[z.o] || 0]); const gs = g.reduce((s, [, x]) => s + x, 0);
+        if (gs > 0) { for (const [o, x] of g) { const plus = Math.floor(r * x / gs / 50) * 50; v[o] += plus; } r = freibetrag - Object.values(v).reduce((s, x) => s + x, 0); }
+        const top = [...g].sort((a, b) => b[1] - a[1])[0]; if (top && r > 0) v[top[0]] += r;
+      } else if (restDepot) v[restDepot] += r;
+    }
+    return v;
+  };
+  const vA = verteile('depot'); const vB = verteile('gewinn');
+  for (const z of zeilen) { z.vorschlag = vA[z.o] || 0; z.vorschlagB = vB[z.o] || 0; z.gewinn = gewinn[z.o] || 0; }
   const steuerAktuell = zeilen.reduce((s, z) => s + Math.max(0, z.bedarf - z.fsa), 0) * K.satz;
   const steuerVorschlag = zeilen.reduce((s, z) => s + Math.max(0, z.bedarf - z.vorschlag), 0) * K.satz;
   let h = `<div class="kpis">${kpi(`Belastung Freibetrag ${j1}`, eur(bedarf, true), `Vorabpauschale ${jahr} + Ausschüttungen`)}${kpi('Steuer mit deinen Aufträgen', eur(steuerAktuell, true), '', steuerAktuell > 0.5 ? 'neg' : '')}${kpi('Steuer mit Vorschlag', eur(steuerVorschlag, true), steuerAktuell - steuerVorschlag > 0.5 ? eur(steuerAktuell - steuerVorschlag, true) + ' gespart' : '')}${kpi(`Vorabpauschale ${j1} (Prognose)`, eur(prog.summe, true), `steuerpflichtig ${eur(prog.steuerpflichtig, true)}, belastet Januar ${j1 + 1}`)}</div>`;
-  h += karte(`Freistellungsaufträge für ${j1}`, `<table><tr><th>Depot</th><th class="num">Vorabpauschale ${jahr}<div class="small muted">Januar ${j1}</div></th><th class="num">Ausschüttungen<div class="small muted">wie letzte 12 Monate</div></th><th class="num">Bedarf ${j1}</th><th class="num">Dein Auftrag</th><th class="num">Vorschlag</th><th class="num">VP ${j1}<div class="small muted">Januar ${j1 + 1}</div></th></tr>
-    ${zeilen.map((z) => `<tr><td>${esc(name(z.o))}</td><td class="num">${eur(z.vpJ, true)}</td><td class="num">${eur(z.a, true)}</td><td class="num"><b>${eur(z.bedarf, true)}</b></td><td class="num ${z.fsa + 0.5 < z.bedarf ? 'neg' : ''}">${eur(z.fsa, true)}</td><td class="num">${eur(z.vorschlag, true)}</td><td class="num">${eur(z.vpJ1, true)}</td></tr>`).join('')}
-    <tr class="sum"><td>Summe</td><td class="num">${eur(zeilen.reduce((s, z) => s + z.vpJ, 0), true)}</td><td class="num">${eur(zeilen.reduce((s, z) => s + z.a, 0), true)}</td><td class="num">${eur(bedarf, true)}</td><td class="num">${eur(zeilen.reduce((s, z) => s + z.fsa, 0), true)}</td><td class="num">${eur(freibetrag, true)}</td><td class="num">${eur(prog.steuerpflichtig, true)}</td></tr></table>
-    <p><button class="primary" id="fsaVorschlag">Vorschlag als Aufträge übernehmen</button> <span class="small muted">Ändert nur die Werte hier im Programm. Die Aufträge selbst stellst du bei den Banken ein.</span></p>
+  h += karte(`Freistellungsaufträge für ${j1}`, `<table><tr><th>Depot</th><th class="num">Vorabpauschale ${jahr}<div class="small muted">Januar ${j1}</div></th><th class="num">Ausschüttungen<div class="small muted">wie letzte 12 Monate</div></th><th class="num">Bedarf ${j1}</th><th class="num">Dein Auftrag</th><th class="num">Vorschlag A<div class="small muted">Rest auf ein Depot</div></th><th class="num">Vorschlag B<div class="small muted">Rest nach Kursgewinn</div></th><th class="num">Kursgewinn offen<div class="small muted">steuerpflichtig</div></th><th class="num">VP ${j1}<div class="small muted">Januar ${j1 + 1}</div></th></tr>
+    ${zeilen.map((z) => `<tr><td>${esc(name(z.o))}</td><td class="num">${eur(z.vpJ, true)}</td><td class="num">${eur(z.a, true)}</td><td class="num"><b>${eur(z.bedarf, true)}</b></td><td class="num ${z.fsa + 0.5 < z.bedarf ? 'neg' : ''}">${eur(z.fsa, true)}</td><td class="num">${eur(z.vorschlag, true)}</td><td class="num">${eur(z.vorschlagB, true)}</td><td class="num">${eur(z.gewinn, true)}</td><td class="num">${eur(z.vpJ1, true)}</td></tr>`).join('')}
+    <tr class="sum"><td>Summe</td><td class="num">${eur(zeilen.reduce((s, z) => s + z.vpJ, 0), true)}</td><td class="num">${eur(zeilen.reduce((s, z) => s + z.a, 0), true)}</td><td class="num">${eur(bedarf, true)}</td><td class="num">${eur(zeilen.reduce((s, z) => s + z.fsa, 0), true)}</td><td class="num">${eur(freibetrag, true)}</td><td class="num">${eur(freibetrag, true)}</td><td class="num">${eur(zeilen.reduce((s, z) => s + z.gewinn, 0), true)}</td><td class="num">${eur(prog.steuerpflichtig, true)}</td></tr></table>
+    <p class="small">Rest bei Vorschlag A auf <select id="fsaRest">${zeilen.map((z) => `<option value="${esc(z.o)}"${z.o === restDepot ? ' selected' : ''}>${esc(name(z.o))}</option>`).join('')}</select></p>
+    <p><button class="primary" id="fsaVorschlag">Vorschlag A übernehmen</button> <button id="fsaVorschlagB">Vorschlag B übernehmen</button> <span class="small muted">Ändert nur die Werte hier im Programm. Die Aufträge selbst stellst du bei den Banken ein.</span></p>
+    <p class="small muted">Beide Vorschläge runden den Bedarf je Depot auf volle 50 € auf und verteilen den Rest bis ${eur(freibetrag, true)}. A legt den Rest auf ein Depot, auf dem du verkaufen willst. B verteilt ihn nach offenen Kursgewinnen. Dort lohnt es sich, ungenutzten Freibetrag am Jahresende durch Verkauf und Rückkauf zu nutzen. Falsch verteilter Freibetrag ist nicht verloren: Über die Steuererklärung (Anlage KAP) bekommst du zu viel gezahlte Steuer zurück.</p>
     <p class="small muted">Alle Beträge steuerpflichtig, also schon nach Teilfreistellung. Realisierte Gewinne aus Verkäufen und Zinsen sind nicht eingeplant.</p>`);
   h += karte(`Vorabpauschale ${j1} (Prognose)`, `<table><tr><th>Depot / Wertpapier</th><th class="num">Anteile heute</th><th class="num">Kurs heute</th><th class="num">Basisertrag je Anteil</th><th class="num">VP je Anteil</th><th class="num">Vorabpauschale</th><th class="num">Steuer ohne Freibetrag</th></tr>
     ${prog.depots.map((d) => `<tr class="sum"><td>${esc(name(d.ordner))}</td><td colspan="4"></td><td class="num">${eur(d.vp, true)}</td><td class="num">${eur(d.steuer, true)}</td></tr>` + d.posten.map((p) => `<tr><td style="padding-left:18px">${esc(p.name)}</td><td class="num">${stk(p.anteile)}</td><td class="num">${eur(p.p0)}</td><td class="num">${eur(p.basis)}</td><td class="num">${eur(p.jeAnteil)}</td><td class="num">${eur(p.vp, true)}</td><td></td></tr>`).join('')).join('') || '<tr><td colspan="7" class="muted">Keine Vorabpauschale erwartet.</td></tr>'}</table>` + steuerEinstellungen(K, true) + methode(`Startwert ist der heutige Bestand zum heutigen Kurs. Der Basiszins ${j1} wird erst im Januar ${j1} veröffentlicht, bis dahin gilt deine Annahme. Steigt der Kurs mindestens um Basiszins × 70 %, ist die volle Pauschale fällig, bei Verlust fällt keine an. Sparplan-Käufe zählen anteilig je Monat.`));
@@ -484,6 +499,7 @@ function finanzenInit() {
   setzePraesentation(localStorage.getItem('fa-praes') === '1');
   const bp = document.getElementById('btnPraes'); if (bp) bp.onclick = () => setzePraesentation(!document.body.classList.contains('praesentation'));
   main.addEventListener('click', async (e) => {
+    if (e.target.id === 'fsaVorschlagB') { B.einst.fsa = { ...(ui.fsaVorschlagB || {}) }; geaendert(false); render(); toast('Freistellungsaufträge übernommen.'); return; }
     if (e.target.id === 'fsaVorschlag') { B.einst.fsa = { ...(ui.fsaVorschlag || {}) }; geaendert(false); render(); toast('Freistellungsaufträge übernommen.'); return; }
     const d = e.target.dataset || {};
     if (d.sub) { ui.tab = d.sub; main.scrollTop = 0; return render(); }
