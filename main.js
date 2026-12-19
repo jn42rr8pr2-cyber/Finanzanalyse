@@ -31,6 +31,7 @@ function holdingsLesen(f, bytes, datei) {
   throw fehler || new Error('Keine Tabelle gefunden');
 }
 
+const MAX_BYTES = 25e6; // Obergrenze je eingelesener Datei (PDF, CSV, Excel)
 let win;
 // Daten liegen verschlüsselt (Schlüssel im System-Schlüsselbund: Mac-Schlüsselbund bzw. Windows-Anmeldekonto).
 // finanzdaten.json ist das alte, unverschlüsselte Format und wird beim ersten Speichern ersetzt.
@@ -56,6 +57,8 @@ app.whenReady().then(() => {
   // Beim Sperren des Macs oder im Ruhezustand wieder sperren
   powerMonitor.on('lock-screen', sperren);
   powerMonitor.on('suspend', sperren);
+  // Nach 15 Minuten ohne Eingabe am Rechner ebenfalls sperren
+  setInterval(() => { if (entsperrt && powerMonitor.getSystemIdleTime() >= 15 * 60) sperren(); }, 60 * 1000);
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
@@ -122,7 +125,7 @@ handle('datenordner', async () => { shell.showItemInFolder(fs.existsSync(datenDa
 handle('sicherung-speichern', async (d, name) => {
   const r = await dialog.showSaveDialog(win, {
     title: name ? 'Voreinstellungen speichern' : 'Sicherung speichern',
-    defaultPath: path.join(app.getPath('documents'), name || `Finanzanalyse-Sicherung-${new Date().toISOString().slice(0, 10)}.json`),
+    defaultPath: path.join(app.getPath('downloads'), name || `Finanzanalyse-Sicherung-${new Date().toISOString().slice(0, 10)}.json`),
     filters: [{ name: 'Sicherung', extensions: ['json'] }]
   });
   if (r.canceled || !r.filePath) return null;
@@ -156,7 +159,7 @@ handle('auto-export-schreiben', async (inhalt) => {
   return a.pfad;
 });
 handle('text-speichern', async (text, name) => {
-  const r = await dialog.showSaveDialog(win, { title: 'Exportieren', defaultPath: path.join(app.getPath('documents'), name || 'Export.csv') });
+  const r = await dialog.showSaveDialog(win, { title: 'Exportieren', defaultPath: path.join(app.getPath('downloads'), name || 'Export.csv') });
   if (r.canceled || !r.filePath) return null;
   fs.writeFileSync(r.filePath, text);
   return r.filePath;
@@ -217,6 +220,7 @@ async function lies(f, root) {
   const rel = path.relative(root, f).split(path.sep);
   const ordner = rel.length > 1 ? rel[0] : '';
   const basis = { pfad: f, ordner, datei: path.basename(f), mtime: st.mtimeMs, size: st.size };
+  if (st.size > MAX_BYTES) return { ...basis, hash: 'fehler-' + st.size + '-' + st.mtimeMs, art: 'fehler', bank: '', hinweise: [`Datei ist größer als ${MAX_BYTES / 1e6} MB, übersprungen.`], buchungen: [], trades: [], positionen: [] };
   try {
     const bytes = fs.readFileSync(f);
     const hash = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 16);

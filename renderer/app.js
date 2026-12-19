@@ -582,6 +582,7 @@ $('main').addEventListener('click', async (e) => {
       <p><label><input type="checkbox" name="auto" checked> Nach jedem Einlesen und Kursabruf automatisch aktualisieren</label></p><p class="small muted">Dafür wird das Passwort verschlüsselt im System-Schlüsselbund dieses Rechners gespeichert (Windows: Anmeldekonto, Mac: Schlüsselbund). Die Datei wird dann immer am selben Ort überschrieben.</p>`, [['Abbrechen', null], ['Exportieren', 'form', true]]);
     if (!f) return;
     if (f.pw1 !== f.pw2) return toast('Die Passwörter stimmen nicht überein.');
+    if ((f.pw1 || '').length < 9) return toast('Bitte mindestens 9 Zeichen verwenden.');
     try {
       toast('Verschlüssele …');
       const text = await Tresor.verschluessele(Tresor.exportInhalt(B), f.pw1);
@@ -592,8 +593,25 @@ $('main').addEventListener('click', async (e) => {
     return;
   }
   if (e.target.id === 'autoAus') { await call('auto-export-aus'); render(); toast('Automatischer iPhone-Export ausgeschaltet.'); return; }
-  if (e.target.id === 'sichern') { const f = await call('sicherung-speichern', B); if (f) toast('Gespeichert: ' + f); return; }
-  if (e.target.id === 'laden') { const d2 = await call('sicherung-laden'); if (d2 && d2.dateien) { B = migriere(d2); geaendert(); render(); toast('Sicherung geladen.'); } return; }
+  if (e.target.id === 'sichern') {
+    const f = await dialog(`<h2>Sicherung speichern</h2><p class="small">Die Sicherung enthält alle Finanzdaten und wird mit diesem Passwort verschlüsselt (AES-256). Ohne Passwort lässt sie sich nicht wiederherstellen.</p>
+      <p><label>Passwort <input type="password" name="pw1" autocomplete="new-password"></label></p><p><label>Wiederholen <input type="password" name="pw2" autocomplete="new-password"></label></p>`, [['Abbrechen', null], ['Speichern', 'form', true]]);
+    if (!f) return;
+    if (f.pw1 !== f.pw2) return toast('Die Passwörter stimmen nicht überein.');
+    if ((f.pw1 || '').length < 9) return toast('Bitte mindestens 9 Zeichen verwenden.');
+    try { const text = await Tresor.verschluessele(B, f.pw1); const pf = await call('sicherung-speichern', { art: 'finanzanalyse-sicherung-verschluesselt', version: 1, daten: text }); if (pf) toast('Gespeichert: ' + pf); } catch (err) { toast(err.message); }
+    return;
+  }
+  if (e.target.id === 'laden') {
+    let d2 = await call('sicherung-laden');
+    if (d2 && d2.art === 'finanzanalyse-sicherung-verschluesselt') {
+      const f = await dialog('<h2>Sicherung laden</h2><p><label>Passwort <input type="password" name="pw" autocomplete="current-password"></label></p>', [['Abbrechen', null], ['Entschlüsseln', 'form', true]]);
+      if (!f) return;
+      try { d2 = (await Tresor.entschluessele(d2.daten, f.pw)).daten; } catch { return toast('Falsches Passwort oder beschädigte Datei.'); }
+    }
+    if (d2 && d2.dateien) { B = migriere(d2); geaendert(); render(); toast('Sicherung geladen.'); }
+    return;
+  }
   if (e.target.id === 'datenordner') return call('datenordner');
   if (e.target.id === 'zuruecksetzen') {
     if (await dialog('<p>Alle eingelesenen Unterlagen und Buchungen löschen? Einstellungen, Kategorien, Regeln und manuelle Einordnungen bleiben erhalten.</p>', [['Abbrechen', false], ['Löschen', true, true]])) {

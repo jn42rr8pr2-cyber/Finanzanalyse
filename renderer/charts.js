@@ -1,6 +1,7 @@
 // Kleine SVG-Diagramme ohne Fremdbibliothek: Balken, Ring, Linie. Mit Hover-Tooltip.
 (function () {
   const NS = 'http://www.w3.org/2000/svg';
+  const maske = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); // Namen aus Dateien maskieren
   const el = (tag, attrs = {}, parent) => {
     const e = document.createElementNS(NS, tag);
     for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
@@ -78,13 +79,13 @@
       });
       if (i % jeder === 0) txt(el('text', { x: L + band * i + band / 2, y: H - 8, 'text-anchor': 'middle' }, svg), lab, true);
       const hit = el('rect', { class: 'hit', x: L + band * i, y: T, width: band, height: H - T - B }, svg);
-      hit.addEventListener('mousemove', (ev) => zeigeTip(ev, `<b>${tipLabel ? tipLabel(i) : lab}</b><br>` + serien.filter((s) => s.werte[i]).map((s) => `<span class="dot" style="background:${s.farbe}"></span>${s.name}: <b>${format(s.werte[i])}</b>`).join('<br>')));
+      hit.addEventListener('mousemove', (ev) => zeigeTip(ev, `<b>${tipLabel ? tipLabel(i) : lab}</b><br>` + serien.filter((s) => s.werte[i]).map((s) => `<span class="dot" style="background:${s.farbe}"></span>${maske(s.name)}: <b>${format(s.werte[i])}</b>`).join('<br>')));
       hit.addEventListener('mouseleave', versteckeTip);
     });
     container.appendChild(svg);
     if (serien.length > 1) {
       const lg = document.createElement('div'); lg.className = 'legend';
-      lg.innerHTML = serien.map((s) => `<span><span class="dot" style="background:${s.farbe}"></span>${s.name}</span>`).join('');
+      lg.innerHTML = serien.map((s) => `<span><span class="dot" style="background:${s.farbe}"></span>${maske(s.name)}</span>`).join('');
       container.appendChild(lg);
     }
   }
@@ -110,7 +111,7 @@
         ? `M ${p(r, 0)} A ${r} ${r} 0 1 1 ${p(r, Math.PI)} A ${r} ${r} 0 1 1 ${p(r, 0)} M ${p(ri, 0)} A ${ri} ${ri} 0 1 0 ${p(ri, Math.PI)} A ${ri} ${ri} 0 1 0 ${p(ri, 0)} Z`
         : `M ${p(r, a0)} A ${r} ${r} 0 ${big} 1 ${p(r, a1)} L ${p(ri, a1)} A ${ri} ${ri} 0 ${big} 0 ${p(ri, a0)} Z`;
       const path = el('path', { d, fill: t.farbe, 'fill-rule': 'evenodd' }, svg);
-      path.addEventListener('mousemove', (ev) => zeigeTip(ev, `<span class="dot" style="background:${t.farbe}"></span><b>${t.name}</b><br>${format(t.wert)} · ${(t.wert / sum * 100).toFixed(1).replace('.', ',')} %`));
+      path.addEventListener('mousemove', (ev) => zeigeTip(ev, `<span class="dot" style="background:${t.farbe}"></span><b>${maske(t.name)}</b><br>${format(t.wert)} · ${(t.wert / sum * 100).toFixed(1).replace('.', ',')} %`));
       path.addEventListener('mouseleave', versteckeTip);
     }
     if (mitte) {
@@ -187,7 +188,7 @@
         let p = null;
         if (s.nurPunkte) p = pts.reduce((best, q) => (!best || Math.abs(q.x - xv) < Math.abs(best.x - xv) ? q : best), null);
         else for (const q of pts) if (q.x <= xv) p = q;
-        return p ? `<span class="dot" style="background:${s.farbe}"></span>${s.name}: <b>${format(p.y)}</b>${s.nurPunkte ? ` <span class="muted">(${new Date(p.x).toLocaleDateString('de-DE')})</span>` : ''}` : '';
+        return p ? `<span class="dot" style="background:${s.farbe}"></span>${maske(s.name)}: <b>${format(p.y)}</b>${s.nurPunkte ? ` <span class="muted">(${new Date(p.x).toLocaleDateString('de-DE')})</span>` : ''}` : '';
       }).filter(Boolean);
       zeigeTip(ev, `<b>${new Date(xv).toLocaleDateString('de-DE')}</b><br>` + zeilen.join('<br>'));
     });
@@ -195,7 +196,7 @@
     container.appendChild(svg);
     if (serien.length > 1 && !spark) {
       const lg = document.createElement('div'); lg.className = 'legend';
-      lg.innerHTML = serien.map((s) => `<span><span class="${s.gestrichelt ? 'dash' : 'dot'}" style="background:${s.farbe}"></span>${s.name}</span>`).join('');
+      lg.innerHTML = serien.map((s) => `<span><span class="${s.gestrichelt ? 'dash' : 'dot'}" style="background:${s.farbe}"></span>${maske(s.name)}</span>`).join('');
       container.appendChild(lg);
     }
   }
@@ -219,13 +220,13 @@
       const h = f.wert * sk; const x0 = a.x + NW; const x1 = b.x; const y0 = a.oy + h / 2; const y1 = b.iy + h / 2; a.oy += h; b.iy += h;
       const mx = (x0 + x1) / 2;
       const p = el('path', { d: `M ${x0} ${y0} C ${mx} ${y0}, ${mx} ${y1}, ${x1} ${y1}`, fill: 'none', stroke: b.farbe || a.farbe, 'stroke-opacity': 0.35, 'stroke-width': Math.max(1, h) }, svg);
-      p.addEventListener('mousemove', (ev) => zeigeTip(ev, `${a.name} → <b>${b.name}</b><br>${format(f.wert)}`));
+      p.addEventListener('mousemove', (ev) => zeigeTip(ev, `${maske(a.name)} → <b>${maske(b.name)}</b><br>${format(f.wert)}`));
       p.addEventListener('mouseleave', versteckeTip);
     }
     for (const n of Object.values(knoten)) {
       if (n.h == null || wert(n) <= 0) continue;
       const r = el('rect', { x: n.x, y: n.y, width: NW, height: n.h, rx: 3, fill: n.farbe || 'var(--s1)' }, svg);
-      r.addEventListener('mousemove', (ev) => zeigeTip(ev, `<b>${n.name}</b><br>${format(wert(n))}`)); r.addEventListener('mouseleave', versteckeTip);
+      r.addEventListener('mousemove', (ev) => zeigeTip(ev, `<b>${maske(n.name)}</b><br>${format(wert(n))}`)); r.addEventListener('mouseleave', versteckeTip);
       const t = el('text', { x: n.x + NW + 6, y: n.y + n.h / 2 + 4, style: 'fill:var(--text2);font-size:11px' }, svg);
       t.textContent = n.name + ' ';
       const ts = el('tspan', {}, t); txt(ts, format(wert(n), true));

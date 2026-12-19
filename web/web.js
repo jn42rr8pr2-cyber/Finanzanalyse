@@ -36,6 +36,11 @@
     finally { $('oeffnen').disabled = false; }
   };
   $('btnSperren').onclick = () => location.reload();
+  // Nach 15 Minuten ohne Eingabe oder beim Verlassen der App für mehr als 5 Minuten wieder sperren (Daten nur im Speicher)
+  let zuletzt = Date.now(); let weg = 0;
+  for (const ev of ['pointerdown', 'keydown', 'touchstart', 'scroll']) document.addEventListener(ev, () => { zuletzt = Date.now(); }, { passive: true, capture: true });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) weg = Date.now(); else if (weg && Date.now() - weg > 5 * 60 * 1000 && geladen) location.reload(); });
+  setInterval(() => { if (geladen && Date.now() - zuletzt > 15 * 60 * 1000) location.reload(); }, 30 * 1000);
 
   // ---- Ersatz für die Desktop-Schnittstelle ----
   const nurDesktop = () => { const el = $('toast'); el.textContent = 'Nur in der Desktop-App.'; el.hidden = false; setTimeout(() => (el.hidden = true), 2500); return null; };

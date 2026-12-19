@@ -3,12 +3,14 @@
 // werden als doppelte Leerzeichen ausgegeben, damit Spalten erkennbar bleiben.
 let pdfjs;
 
+const MAX_SEITEN = 60; // Bankunterlagen sind kurz; schützt vor riesigen oder präparierten PDFs
 async function pdfZeilen(bytes) {
   if (!pdfjs) pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const data = bytes instanceof Uint8Array ? new Uint8Array(bytes) : new Uint8Array(bytes);
   const doc = await pdfjs.getDocument({ data, useSystemFonts: true, isEvalSupported: false, verbosity: 0 }).promise;
   const seiten = [];
   try {
+    if (doc.numPages > MAX_SEITEN) { await doc.destroy(); throw new Error(`PDF hat ${doc.numPages} Seiten (höchstens ${MAX_SEITEN}), übersprungen`); }
     for (let p = 1; p <= doc.numPages; p++) {
       const page = await doc.getPage(p);
       const tc = await page.getTextContent();
