@@ -43,7 +43,7 @@ jobs:
         run: npx electron-builder --win --publish never
       - name: Prüfsummen
         shell: bash
-        run: cd dist && for f in *.dmg *.exe; do [ -f "$f" ] && (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"); done > "SHA256SUMS-${{ runner.os }}.txt" && cat "SHA256SUMS-${{ runner.os }}.txt"
+        run: cd dist && shopt -s nullglob && for f in *.dmg *.exe; do (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"); done > "SHA256SUMS-${{ runner.os }}.txt" && cat "SHA256SUMS-${{ runner.os }}.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: Finanzanalyse-${{ runner.os }}
