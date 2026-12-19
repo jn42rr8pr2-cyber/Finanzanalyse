@@ -268,13 +268,18 @@ function steuerKontext() {
   const geschaetzt = Analyse.freibetragGenutzt(R.depotTrades, R.verkaeufe, vpVor, jahr, opt);
   // Wert laut Bank (von Hand eingetragen) geht vor die Schätzung, gilt nur im eingetragenen Jahr
   const ist = (B.einst.fsaIst && B.einst.fsaIst.jahr === jahr) ? B.einst.fsaIst.werte || {} : {};
-  const genutzt = { ...geschaetzt }; for (const [o, v] of Object.entries(ist)) genutzt[o] = v;
-  const freibetrag = st.pauschbetrag ?? 2000;
   const fsa = B.einst.fsa || {};
+  // Stand laut Abrechnungen (ING, Trade Republic): genutzt = Auftrag − verbleibend
+  const doks = Kern.fsaAusDokumenten(B, jahr); const ausDok = {};
+  for (const [o, d] of Object.entries(doks)) { const auftrag = d.eingereicht ?? fsa[o]; if (auftrag) ausDok[o] = { ...d, genutzt: Math.max(0, auftrag - d.rest) }; }
+  const genutzt = { ...geschaetzt };
+  for (const [o, d] of Object.entries(ausDok)) genutzt[o] = d.genutzt;
+  for (const [o, v] of Object.entries(ist)) genutzt[o] = v;
+  const freibetrag = st.pauschbetrag ?? 2000;
   const ordner = [...new Set([...R.depotTrades.map((t) => t.ordner), ...Object.keys(fsa)])].filter((o) => o !== 'BSDEX');
   const name = (o) => (B.konten.find((k) => k.ordner === o) || {}).name || o;
   const satz = Analyse.steuersatz(opt.kist);
-  return { st, jahr, opt, vp, vpVor, genutzt, geschaetzt, ist, freibetrag, fsa, ordner, name, satz };
+  return { st, jahr, opt, vp, vpVor, genutzt, geschaetzt, ist, ausDok, freibetrag, fsa, ordner, name, satz };
 }
 function steuerEinstellungen(K, mitPrognose) {
   const st = K.st;
@@ -299,10 +304,10 @@ function renderSteuern() {
     ${kpi('Freistellungsaufträge', eur(zugeteilt, true), zugeteilt > freibetrag ? 'mehr als der Freibetrag!' : zugeteilt < freibetrag ? eur(freibetrag - zugeteilt, true) + ' nicht verteilt' : 'voll verteilt', zugeteilt > freibetrag ? 'neg' : '')}
     ${kpi(`Steuer ${jahr} (geschätzt)`, eur(ueber * K.satz, true), `auf ${eur(ueber, true)} über den Aufträgen`, ueber > 0 ? 'neg' : '')}
     ${kpi(`Vorabpauschale ${jahr}`, eur(vp.summe, true), `belastet Januar ${jahr + 1}`)}</div>`;
-  h += karte(`Freistellungsaufträge ${jahr}`, `<p class="small muted">Trag ein, wie viel vom Sparer-Pauschbetrag du jedem Depot zugeteilt hast. Den ausgeschöpften Betrag zeigt dein Online-Banking (Freistellungsauftrag). Trag ihn ein, dann rechnet das Programm damit weiter. Ohne Eintrag gilt die Schätzung aus realisierten Gewinnen und Verlusten, Ausschüttungen (nach Teilfreistellung) und der Vorabpauschale ${jahr - 1}. Sie weicht ab, wenn die Bank Zinsen, Verluste oder die Vorabpauschale anders verrechnet hat, z. B. nach einem Depotwechsel.</p>
-    <table><tr><th>Depot</th><th class="num">Zugeteilt</th><th class="num">Ausgeschöpft laut Bank</th><th class="num">Schätzung</th><th class="num">Verfügbar</th><th></th><th class="num">Steuerfrei realisierbar*</th></tr>
+  h += karte(`Freistellungsaufträge ${jahr}`, `<p class="small muted">Trag ein, wie viel vom Sparer-Pauschbetrag du jedem Depot zugeteilt hast. Den ausgeschöpften Betrag zeigt dein Online-Banking (Freistellungsauftrag). Trag ihn ein, dann rechnet das Programm damit weiter. Ohne Eintrag nimmt es den Stand aus der letzten Abrechnung, die ihn nennt (ING und Trade Republic drucken ihn mit, Scalable nicht). Spätere Buchungen ohne eigene Abrechnung, z. B. wieder angelegte Ausschüttungen bei ING, fehlen darin. Gibt es keine solche Abrechnung, gilt die Schätzung aus realisierten Gewinnen und Verlusten, Ausschüttungen (nach Teilfreistellung) und der Vorabpauschale ${jahr - 1}. Sie weicht ab, wenn die Bank Zinsen, Verluste oder die Vorabpauschale anders verrechnet hat, z. B. nach einem Depotwechsel.</p>
+    <table><tr><th>Depot</th><th class="num">Zugeteilt</th><th class="num">Ausgeschöpft laut Bank</th><th class="num">Aus Unterlagen</th><th class="num">Verfügbar</th><th></th><th class="num">Steuerfrei realisierbar*</th></tr>
     ${ordner.map((o) => { const z = fsa[o] || 0; const g = Math.max(0, genutzt[o] || 0); const frei = Math.max(0, z - g);
-      return `<tr><td>${esc(name(o))}</td><td class="num"><input class="num" data-fsa="${esc(o)}" value="${z ? nf2.format(z) : ''}" placeholder="0,00"> €</td><td class="num"><input class="num" data-fsaist="${esc(o)}" value="${K.ist[o] != null ? nf2.format(K.ist[o]) : ''}" placeholder="–"> €</td><td class="num ${K.ist[o] != null ? 'muted' : ''}">${eur(Math.max(0, K.geschaetzt[o] || 0), true)}</td><td class="num ${z - g < 0 ? 'neg' : ''}">${z ? eur(z - g, true) : '–'}</td><td style="width:120px"><div class="minibar"><i style="width:${z ? Math.min(100, Math.round(g / z * 100)) : 0}%"></i></div></td><td class="num">${frei ? eur(frei / 0.7, true) : '–'}</td></tr>`; }).join('')}
+      return `<tr><td>${esc(name(o))}</td><td class="num"><input class="num" data-fsa="${esc(o)}" value="${z ? nf2.format(z) : ''}" placeholder="0,00"> €</td><td class="num"><input class="num" data-fsaist="${esc(o)}" value="${K.ist[o] != null ? nf2.format(K.ist[o]) : ''}" placeholder="–"> €</td><td class="num ${K.ist[o] != null ? 'muted' : ''}">${K.ausDok[o] ? `${eur(K.ausDok[o].genutzt, true)}<div class="small muted">laut Abrechnung ${dat(K.ausDok[o].datum)}</div>` : eur(Math.max(0, K.geschaetzt[o] || 0), true) + '<div class="small muted">geschätzt</div>'}</td><td class="num ${z - g < 0 ? 'neg' : ''}">${z ? eur(z - g, true) : '–'}</td><td style="width:120px"><div class="minibar"><i style="width:${z ? Math.min(100, Math.round(g / z * 100)) : 0}%"></i></div></td><td class="num">${frei ? eur(frei / 0.7, true) : '–'}</td></tr>`; }).join('')}
     <tr class="sum"><td>Summe</td><td class="num">${eur(zugeteilt, true)}</td><td class="num">${eur(genutztSumme, true)}</td><td></td><td class="num">${eur(zugeteilt - genutztSumme, true)}</td><td></td><td></td></tr></table>
     <p class="small muted">* Kursgewinn aus Aktien-ETFs, den du dieses Jahr noch steuerfrei realisieren kannst (verfügbar ÷ 70 % wegen Teilfreistellung), z. B. durch Verkauf und sofortigen Rückkauf. Das hebt den Einstandskurs an und spart später Steuer.</p>` + steuerEinstellungen(K, false));
   h += freibetragNutzen(K, genutzt);

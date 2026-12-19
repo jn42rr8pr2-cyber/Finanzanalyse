@@ -141,9 +141,19 @@
   }
 
   // Leser-Version: bei Änderung der Holdings-Erkennung erhöhen
-  const LESER_VERSION = 4;
+  const LESER_VERSION = 5;
   // Bekannte Dateien, die nicht erneut gelesen werden müssen: ohne früher nicht erkannte
   // und – nach einem Update des Lesers – ohne Holdings-Dateien
+  // Letzter Stand des Freistellungsauftrags je Depot im Jahr laut Abrechnungen
+  function fsaAusDokumenten(bestand, jahr) {
+    const out = {};
+    for (const d of Object.values(bestand.dateien || {})) {
+      if (!d.fsa || !d.fsa.datum || d.fsa.datum.slice(0, 4) !== String(jahr)) continue;
+      const o = out[d.ordner];
+      if (!o || d.fsa.datum > o.datum) out[d.ordner] = { ...d.fsa, datei: d.datei };
+    }
+    return out;
+  }
   function bekannteDateien(bestand) {
     const raus = new Set();
     for (const d of Object.values(bestand.dateien || {})) {
@@ -152,6 +162,8 @@
       if (bestand.leserVersion !== LESER_VERSION && (d.art === 'holdings' || /[\\/]holdings[\\/]/i.test(d.pfad))) raus.add(d.pfad);
       // Kontostände werden seit Leser 4 gespeichert: Kontoauszüge einmal neu lesen
       if (d.art === 'konto' && d.endSaldo === undefined) raus.add(d.pfad);
+      // Seit Leser 5: Stand des Freistellungsauftrags aus Abrechnungen (ING, Trade Republic)
+      if (d.art !== 'konto' && d.fsa === undefined && /ING|Trade Republic/i.test(d.bank || '') && /\.pdf$/i.test(d.pfad)) raus.add(d.pfad);
     }
     const b = {};
     for (const [p, v] of Object.entries(bestand.bekannt || {})) if (!raus.has(p)) b[p] = v;
@@ -168,9 +180,10 @@
         // Früher nicht erkannte Dateien und Holdings-Dateien mit neuem Leser ersetzen
         if (alt.art === 'fehler' || alt.art === 'unbekannt' || e.art === 'holdings') { entferneDatei(bestand, e.hash); delete bestand.dateien[e.hash]; }
         else if (e.art === 'konto' && alt.endSaldo === undefined) { alt.endSaldo = e.endSaldo ?? null; bericht.duplikate.push(e.datei); continue; }
+        else if (alt.fsa === undefined && e.art !== 'konto') { alt.fsa = e.fsa || null; bericht.duplikate.push(e.datei); continue; }
         else { bericht.duplikate.push(e.datei); continue; }
       }
-      const meta = { pfad: e.pfad, ordner: e.ordner, datei: e.datei, mtime: e.mtime, bank: e.bank, art: e.art, konto: e.konto, zeitraum: e.zeitraum || null, korrektur: !!e.korrektur, hinweise: e.hinweise || [], saldoOk: e.saldoOk ?? null, endSaldo: e.endSaldo ?? null, importiert: heuteIso() };
+      const meta = { pfad: e.pfad, ordner: e.ordner, datei: e.datei, mtime: e.mtime, bank: e.bank, art: e.art, konto: e.konto, zeitraum: e.zeitraum || null, korrektur: !!e.korrektur, hinweise: e.hinweise || [], saldoOk: e.saldoOk ?? null, endSaldo: e.endSaldo ?? null, fsa: e.fsa || null, importiert: heuteIso() };
       bestand.dateien[e.hash] = meta;
       if (e.art === 'fehler' || e.art === 'unbekannt') { bericht.fehler.push(e.datei); continue; }
       if (e.art === 'info') { bericht.uebersprungen.push(e.datei); continue; }
@@ -928,5 +941,5 @@
     };
   }
 
-  return { neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION, kontostaende };
+  return { neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION, kontostaende, fsaAusDokumenten };
 });

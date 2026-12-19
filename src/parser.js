@@ -552,6 +552,14 @@ function analysiere(seiten, dateiname = '') {
   const r = f.fn(lines, text);
   Object.assign(erg, r, { hinweise: [...erg.hinweise, ...(r.hinweise || [])] });
   if (f.broker) erg.trades = tradesAusKonto(erg.buchungen);
+  // Stand des Freistellungsauftrags nach dem Geschäft (ING, Trade Republic)
+  const fRest = text.match(/Sparer-Pauschbetrag nach (?:Geschäft|Ertrag)\s+(-?[\d.]+,\d{2})\s*EUR/);
+  const fTr = text.match(/Freistellungsauftrag\s*\(eingereicht:\s*([\d.,]+)\s*EUR\)\s+(-?[\d.]+,\d{2})\s*EUR\s+(-?[\d.]+,\d{2})\s*EUR/);
+  if (fRest || fTr) {
+    const dm = text.match(/Datum:?\s+(\d{2}\.\d{2}\.\d{4})/) || text.match(/DATUM\s+(\d{2}\.\d{2}\.\d{4})/);
+    const datum = dm ? isoAus(dm[1]) : (erg.trades[0] && erg.trades[0].datum) || null;
+    if (datum) erg.fsa = fRest ? { datum, rest: zahl(fRest[1]) } : { datum, rest: zahl(fTr[3]), eingereicht: zahl(fTr[1]) };
+  }
   for (const t of erg.trades) {
     if (!t.isin) erg.hinweise.push('ISIN fehlt.');
     if (t.betrag == null) erg.hinweise.push('Betrag fehlt.');
