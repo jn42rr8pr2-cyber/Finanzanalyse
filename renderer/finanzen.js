@@ -315,32 +315,58 @@ function renderSteuern() {
 }
 
 // Wie viel muss verkauft und zurückgekauft werden, damit der freie Betrag genau ausgeschöpft wird? (FIFO je Depot)
+// Order-Gebühren je Depot: fix + Prozent vom Kurswert, gedeckelt (Standard: Scalable 0,99 €, ING 4,99 € + 0,25 % max. 69,99 €)
+function gebuehrModell(o) {
+  const g = ((B.einst.steuer || {}).gebuehren || {})[o];
+  if (g) return g;
+  const n = (K0name(o) + ' ' + o).toLowerCase();
+  if (/scalable/.test(n)) return { fix: 0.99, pct: 0, max: 0 };
+  if (/\bing\b|ing depot|ing-diba/.test(n)) return { fix: 4.99, pct: 0.25, max: 69.99 };
+  return { fix: 1, pct: 0, max: 0 };
+}
+const K0name = (o) => (B.konten.find((k) => k.ordner === o) || {}).name || o;
+const gebuehr = (m, betrag) => { const x = m.fix + betrag * m.pct / 100; return m.max ? Math.min(m.max, x) : x; };
+
+// Wie viel muss verkauft und zurückgekauft werden, damit der freie Betrag genau ausgeschöpft wird? (FIFO je Depot)
+// Lohnt es sich? Kosten jetzt (Verkauf + Rückkauf) gegen Steuerersparnis beim späteren Verkauf, abgezinst mit dem IZF.
 function freibetragNutzen(K, genutzt) {
-  const st = K.st; const gebuehr = st.gebuehr ?? 1;
+  const st = K.st;
   const zeilen = [];
   for (const o of K.ordner) {
     const frei = Math.max(0, (K.fsa[o] || 0) - Math.max(0, genutzt[o] || 0));
     if (frei < 1) continue;
+    const m = gebuehrModell(o);
     const ps = R.positionen.filter((p) => p.ordner === o && p.isin !== 'BTC' && p.stueck > 1e-6 && (p.lots || []).length && p.kurs > 0);
     for (const p of ps) {
       const tf = Analyse.istFonds(Analyse.assetklasse(p.isin, p.name)) ? ((st.tf || {})[p.isin] ?? 0.3) : 0;
-      const opt = { kurs: p.kurs, gebuehr, pauschbetrag: 0, kirchensteuer: st.kirchensteuer || 0, teilfreistellung: tf, krypto: false, heute: R.heute };
-      const basis = (n) => Math.max(0, Kern.verkaufSimulieren(p.lots, n, opt).gewinn * (1 - tf));
+      const sim = (n) => Kern.verkaufSimulieren(p.lots, n, { kurs: p.kurs, gebuehr: gebuehr(m, n * p.kurs), pauschbetrag: 0, kirchensteuer: st.kirchensteuer || 0, teilfreistellung: tf, krypto: false, heute: R.heute });
+      const basis = (n) => Math.max(0, sim(n).gewinn * (1 - tf));
       const max = p.lots.reduce((x, l) => x + l.stueck, 0);
       if (basis(max) <= 0.5) { zeilen.push({ o, frei, p, keinGewinn: true }); continue; }
       let lo = 0; let hi = max;
       if (basis(max) <= frei) lo = hi = max;
-      else for (let i = 0; i < 70; i++) { const m = (lo + hi) / 2; if (basis(m) <= frei) lo = m; else hi = m; }
-      const exakt = Math.floor(lo * 1000) / 1000; const ganz = Math.floor(lo);
-      zeilen.push({ o, frei, p, tf, alles: lo >= max, exakt: Kern.verkaufSimulieren(p.lots, exakt, opt), ganz: ganz > 0 ? Kern.verkaufSimulieren(p.lots, ganz, opt) : null });
+      else for (let i = 0; i < 70; i++) { const mm = (lo + hi) / 2; if (basis(mm) <= frei) lo = mm; else hi = mm; }
+      const exakt = sim(Math.floor(lo * 1000) / 1000); const ganz = Math.floor(lo) > 0 ? sim(Math.floor(lo)) : null;
+      const r = exakt;
+      const kosten = gebuehr(m, r.erloes) * 2; // Verkauf + Rückkauf zum gleichen Kurswert
+      const ersparnis = Math.max(0, r.gewinn * (1 - tf)) * K.satz; // weniger Steuer beim späteren Verkauf
+      const w = R.wertpapiere.find((x) => x.isin === p.isin);
+      const izf = w && Number.isFinite(w.izf) ? w.izf : R.gesamt.izf;
+      const jahre = ersparnis <= kosten ? 0 : (!(izf > 0) ? Infinity : Math.log(ersparnis / kosten) / Math.log(1 + izf));
+      zeilen.push({ o, frei, p, tf, m, alles: lo >= max, exakt, ganz, kosten, ersparnis, izf, jahre });
     }
   }
   if (!zeilen.length) return karte('Freibetrag ausnutzen', '<p class="muted">Kein freier Betrag in deinen Freistellungsaufträgen, oder noch keine Aufträge eingetragen.</p>');
-  return karte('Freibetrag ausnutzen: verkaufen und sofort zurückkaufen', `<p class="small muted">So viele Anteile musst du verkaufen, damit der Gewinn (nach Teilfreistellung) den noch freien Betrag füllt. Verkauft wird nach FIFO, also die ältesten Anteile zuerst. Kauf die gleiche Stückzahl direkt danach zurück. Kurs: letzter bekannter Kurs, mit ${eur(gebuehr)} Gebühr je Order.</p>
-    <table><tr><th>Depot / Wertpapier</th><th class="num">Frei</th><th class="num">Kurs</th><th class="num">Stück verkaufen</th><th class="num">Erlös</th><th class="num">Gewinn</th><th class="num">nutzt Freibetrag</th><th class="num">ganze Stück</th><th class="num">nutzt Freibetrag</th></tr>
-    ${zeilen.map((z) => z.keinGewinn ? `<tr><td>${esc(K.name(z.o))}<div class="small muted">${esc(z.p.name)}</div></td><td class="num">${eur(z.frei, true)}</td><td class="num">${eur(z.p.kurs)}</td><td colspan="6" class="muted">kein Kursgewinn, Verkauf bringt nichts</td></tr>`
-      : `<tr><td>${esc(K.name(z.o))}<div class="small muted">${esc(z.p.name)}</div></td><td class="num">${eur(z.frei, true)}</td><td class="num">${eur(z.p.kurs)}</td><td class="num"><b>${stk(z.exakt.stueck)}</b>${z.alles ? '<div class="small muted">ganze Position, Gewinn reicht nicht</div>' : ''}</td><td class="num">${eur(z.exakt.erloes, true)}</td><td class="num">${eur(z.exakt.gewinn, true)}</td><td class="num">${eur(z.exakt.gewinn * (1 - z.tf), true)}</td><td class="num">${z.ganz ? stk(z.ganz.stueck) : '–'}</td><td class="num">${z.ganz ? eur(z.ganz.gewinn * (1 - z.tf), true) : '–'}</td></tr>`).join('')}</table>
-    <p class="small muted">Hast du in einem Depot mehrere ETFs, reicht einer davon. Kosten: zwei Order-Gebühren plus die Spanne zwischen Kauf- und Verkaufskurs. Am besten im Dezember, wenn die Ausschüttungen des Jahres schon gebucht sind. Die zurückgekauften Anteile zählen als neueste Anteile mit höherem Einstandskurs, das senkt die Steuer beim späteren Verkauf. Die Vorabpauschale ${K.jahr} im Januar belastet schon den Freibetrag ${K.jahr + 1}, sie stört hier also nicht.</p>`);
+  const lohnt = (z) => z.ersparnis <= z.kosten ? '<span class="neg">lohnt nicht</span>' : z.jahre === Infinity ? 'immer' : `<b>${z.jahre >= 100 ? 'über 100' : String(Math.round(z.jahre * 10) / 10).replace('.', ',')} Jahre</b>`;
+  const modell = (m) => `${eur(m.fix)}${m.pct ? ` + ${String(m.pct).replace('.', ',')} %` : ''}${m.max ? `, max. ${eur(m.max)}` : ''}`;
+  const depots = [...new Set(zeilen.map((z) => z.o))];
+  return karte('Freibetrag ausnutzen: verkaufen und sofort zurückkaufen', `<p class="small muted">So viele Anteile musst du verkaufen, damit der Gewinn (nach Teilfreistellung) den noch freien Betrag füllt. Verkauft wird nach FIFO, also die ältesten Anteile zuerst. Kauf die gleiche Stückzahl direkt danach zurück. Kurs: letzter bekannter Kurs.</p>
+    <table><tr><th>Depot / Wertpapier</th><th class="num">Frei</th><th class="num">Kurs</th><th class="num">Stück verkaufen</th><th class="num">Erlös</th><th class="num">nutzt Freibetrag</th><th class="num">ganze Stück</th><th class="num">Kosten<div class="small muted">Verkauf + Rückkauf</div></th><th class="num">Steuer gespart<div class="small muted">beim späteren Verkauf</div></th><th class="num">IZF</th><th class="num">Lohnt bei Verkauf<div class="small muted">innerhalb von</div></th></tr>
+    ${zeilen.map((z) => z.keinGewinn ? `<tr><td>${esc(K.name(z.o))}<div class="small muted">${esc(z.p.name)}</div></td><td class="num">${eur(z.frei, true)}</td><td class="num">${eur(z.p.kurs)}</td><td colspan="8" class="muted">kein Kursgewinn, Verkauf bringt nichts</td></tr>`
+      : `<tr><td>${esc(K.name(z.o))}<div class="small muted">${esc(z.p.name)}</div></td><td class="num">${eur(z.frei, true)}</td><td class="num">${eur(z.p.kurs)}</td><td class="num"><b>${stk(z.exakt.stueck)}</b>${z.alles ? '<div class="small muted">ganze Position, Gewinn reicht nicht</div>' : ''}</td><td class="num">${eur(z.exakt.erloes, true)}</td><td class="num">${eur(z.exakt.gewinn * (1 - z.tf), true)}</td><td class="num">${z.ganz ? `${stk(z.ganz.stueck)}<div class="small muted">${eur(z.ganz.gewinn * (1 - z.tf), true)}</div>` : '–'}</td><td class="num">${eur(z.kosten)}</td><td class="num">${eur(z.ersparnis)}</td><td class="num">${pct(z.izf)}</td><td class="num">${lohnt(z)}</td></tr>`).join('')}</table>
+    <p class="small muted"><b>So ist „Lohnt bei Verkauf innerhalb von“ gemeint:</b> Die Gebühren zahlst du jetzt, die Steuerersparnis bekommst du erst, wenn du die Anteile endgültig verkaufst. Bis dahin hätte das Geld für die Gebühren mit deinem IZF weiter Rendite gebracht. Verkaufst du innerhalb dieser Zeit, hast du die Kosten wieder drin. Je früher, desto mehr bleibt übrig. Wird der Freibetrag beim späteren Verkauf ohnehin frei sein, ist die Ersparnis kleiner. Die Spanne zwischen Kauf- und Verkaufskurs ist nicht eingerechnet.</p>
+    <details class="small"><summary>Order-Gebühren je Depot</summary><table><tr><th>Depot</th><th class="num">fix</th><th class="num">% vom Kurswert</th><th class="num">höchstens</th><th>aktuell</th></tr>${depots.map((o) => { const m = gebuehrModell(o); return `<tr><td>${esc(K.name(o))}</td><td class="num"><input class="num" data-geb="${esc(o)}" data-feld="fix" value="${nf2.format(m.fix)}"> €</td><td class="num"><input class="num" data-geb="${esc(o)}" data-feld="pct" value="${String(m.pct).replace('.', ',')}"> %</td><td class="num"><input class="num" data-geb="${esc(o)}" data-feld="max" value="${m.max ? nf2.format(m.max) : ''}" placeholder="–"> €</td><td class="small muted">${modell(m)}</td></tr>`; }).join('')}</table></details>
+    <p class="small muted">Am besten im Dezember, wenn die Ausschüttungen des Jahres schon gebucht sind. Die zurückgekauften Anteile zählen als neueste Anteile mit höherem Einstandskurs. Die Vorabpauschale ${K.jahr} im Januar belastet schon den Freibetrag ${K.jahr + 1}, sie stört hier also nicht.</p>`);
 }
 
 // Steuern › Vorabpauschale
@@ -572,6 +598,7 @@ function finanzenInit() {
     if (e.target.id === 'uVergleich') { ui.vergleich = e.target.value; return render(); }
     if (e.target.id === 'posSort') { ui.posSort = e.target.value; return render(); }
     if (d.posaus) { ui.posAus = { ...(ui.posAus || {}), [d.posaus]: !e.target.checked }; return render(); }
+    if (d.geb) { const st = (B.einst.steuer = B.einst.steuer || {}); const g = { ...gebuehrModell(d.geb) }; const v = zahlDe(e.target.value); g[d.feld] = Number.isFinite(v) ? v : 0; st.gebuehren = { ...(st.gebuehren || {}), [d.geb]: g }; geaendert(false); return render(); }
     if (d.fsaist) { const v = zahlDe(e.target.value); const j = +R.heute.slice(0, 4); const a = B.einst.fsaIst && B.einst.fsaIst.jahr === j ? { ...B.einst.fsaIst.werte } : {}; if (Number.isFinite(v) && e.target.value.trim() !== '') a[d.fsaist] = v; else delete a[d.fsaist]; B.einst.fsaIst = { jahr: j, werte: a }; geaendert(false); return render(); }
     if (d.fsa) { const v = zahlDe(e.target.value); B.einst.fsa = { ...(B.einst.fsa || {}) }; if (Number.isFinite(v) && v > 0) B.einst.fsa[d.fsa] = v; else delete B.einst.fsa[d.fsa]; geaendert(false); return render(); }
     if (d.budget) { const v = zahlDe(e.target.value); B.budgets = { ...(B.budgets || {}) }; if (Number.isFinite(v) && v > 0) B.budgets[d.budget] = v; else delete B.budgets[d.budget]; geaendert(false); return render(); }
