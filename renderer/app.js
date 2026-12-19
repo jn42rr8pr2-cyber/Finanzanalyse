@@ -519,7 +519,7 @@ function render() {
   const scroll = $('main').scrollTop;
   $('main').innerHTML = subnav() + fn();
   $('main').scrollTop = scroll;
-  if ($('touchZeile')) call('sperre-status').then((t) => { if (t && t.verfuegbar && $('touchZeile')) $('touchZeile').innerHTML = `<label style="display:block;margin-bottom:8px"><input type="checkbox" id="touchAn" ${t.an ? 'checked' : ''}> Beim Start und nach dem Sperren des Macs mit Touch ID entsperren</label>`; }).catch(() => {});
+  if ($('touchZeile')) call('sperre-status').then((t) => { if (t && $('touchZeile')) $('touchZeile').innerHTML = (t.verfuegbar ? `<label style="display:block;margin-bottom:8px"><input type="checkbox" id="touchAn" ${t.an ? 'checked' : ''}> Beim Start und nach dem Sperren des Macs mit Touch ID entsperren</label>` : '') + (t.verfuegbar && t.an ? '' : `<p style="margin:0 0 8px">App-Passwort: <b>${t.passwort ? 'aktiv' : 'aus'}</b> <button id="pwSetzen">${t.passwort ? 'Ändern …' : 'Festlegen …'}</button></p>`); }).catch(() => {});
   if ($('autoStatus')) call('auto-export-status').then((a) => { if ($('autoStatus')) $('autoStatus').innerHTML = a ? `Automatisch aktualisiert: ${esc(a.pfad)} · <button class="link" id="autoAus">ausschalten</button>` : ''; }).catch(() => {});
   const n = Object.keys(B.dateien).length;
   $('stand').textContent = n ? `${n} Dokumente · ${B.buchungen.length} Buchungen · ${B.trades.length} Wertpapier-Buchungen` : '';
@@ -592,6 +592,7 @@ $('main').addEventListener('click', async (e) => {
     } catch (err) { toast(err.message); }
     return;
   }
+  if (e.target.id === 'pwSetzen') { const t = await call('sperre-status'); return passwortDialog(t.passwort); }
   if (e.target.id === 'autoAus') { await call('auto-export-aus'); render(); toast('Automatischer iPhone-Export ausgeschaltet.'); return; }
   if (e.target.id === 'sichern') {
     const f = await dialog(`<h2>Sicherung speichern</h2><p class="small">Die Sicherung enthält alle Finanzdaten und wird mit diesem Passwort verschlüsselt (AES-256). Ohne Passwort lässt sie sich nicht wiederherstellen.</p>
@@ -692,17 +693,35 @@ $('btnTheme').onclick = () => {
 // ================= START =================
 async function entsperren() {
   const st = await call('sperre-status').catch(() => null);
-  if (!st || !st.verfuegbar || !st.an || st.entsperrt) return call('entsperren');
+  if (!st || st.entsperrt || (!st.touch && !st.passwort)) return call('entsperren');
   const sp = document.createElement('div'); sp.id = 'sperre';
-  sp.innerHTML = '<div><div style="font-size:48px">🔒</div><h2>Finanzanalyse ist gesperrt</h2><p class="muted" id="sperreText">Mit Touch ID entsperren.</p><p><button class="primary" id="sperreKnopf">Mit Touch ID entsperren</button></p></div>';
+  sp.innerHTML = st.touch
+    ? '<div><div style="font-size:48px">🔒</div><h2>Finanzanalyse ist gesperrt</h2><p class="muted" id="sperreText">Mit Touch ID entsperren.</p><p><button class="primary" id="sperreKnopf">Mit Touch ID entsperren</button></p></div>'
+    : '<form id="sperreForm"><div style="font-size:48px">🔒</div><h2>Finanzanalyse ist gesperrt</h2><p><input type="password" id="sperrePw" placeholder="Passwort" autocomplete="current-password" style="width:260px"></p><p class="muted" id="sperreText"></p><p><button class="primary" id="sperreKnopf" type="submit">Entsperren</button></p></form>';
   document.body.appendChild(sp);
+  if (!st.touch) setTimeout(() => $('sperrePw').focus(), 50);
   for (;;) {
-    try { await call('entsperren'); sp.remove(); return; }
+    if (!st.touch) await new Promise((r) => { $('sperreForm').onsubmit = (ev) => { ev.preventDefault(); r(); }; });
+    try { await call('entsperren', st.touch ? undefined : $('sperrePw').value); sp.remove(); return; }
     catch (e) {
-      $('sperreText').textContent = 'Nicht entsperrt. Erneut versuchen?';
-      await new Promise((r) => { $('sperreKnopf').onclick = r; });
+      $('sperreText').textContent = st.touch ? 'Nicht entsperrt. Erneut versuchen?' : 'Falsches Passwort.';
+      if (st.touch) await new Promise((r) => { $('sperreKnopf').onclick = r; });
+      else { $('sperrePw').value = ''; $('sperrePw').focus(); }
     }
   }
+}
+
+// App-Passwort setzen, ändern oder entfernen
+async function passwortDialog(vorhanden) {
+  const f = await dialog(`<h2>App-Passwort ${vorhanden ? 'ändern' : 'festlegen'}</h2><p class="small">Das Passwort wird beim Start, nach Ruhezustand, Bildschirmsperre und 15 Minuten ohne Eingabe abgefragt. Mindestens 9 Zeichen mit Groß- und Kleinbuchstaben, Zahl und Sonderzeichen. Vergisst du es, musst du die Datei sperre.json im Datenordner löschen (deine Daten bleiben trotzdem durch dein Windows-Konto verschlüsselt).</p>
+    ${vorhanden ? '<p><label>Bisheriges Passwort <input type="password" name="alt" autocomplete="current-password"></label></p>' : ''}
+    <p><label>Neues Passwort <input type="password" name="pw1" autocomplete="new-password"></label></p><p><label>Wiederholen <input type="password" name="pw2" autocomplete="new-password"></label></p>`, [['Abbrechen', null], ...(vorhanden ? [['Passwort entfernen', 'weg']] : []), ['Speichern', 'form', true]]);
+  if (!f) return;
+  try {
+    if (f === 'weg') { const g = await dialog('<h2>Passwort entfernen</h2><p><label>Bisheriges Passwort <input type="password" name="alt"></label></p>', [['Abbrechen', null], ['Entfernen', 'form', true]]); if (!g) return; await call('passwort-setzen', g.alt, null); toast('App-Passwort entfernt.'); return render(); }
+    if (f.pw1 !== f.pw2) return toast('Die Passwörter stimmen nicht überein.');
+    await call('passwort-setzen', f.alt, f.pw1); toast('App-Passwort gespeichert.'); render();
+  } catch (err) { toast(err.message); }
 }
 
 (async () => {
@@ -717,4 +736,7 @@ async function entsperren() {
   if (!Object.keys(B.dateien).length) ui.tab = 'pruefung';
   render();
   if (B.trades.length) kurseHolen(true);
+  // Ohne Touch ID und ohne Passwort einmalig ein App-Passwort anbieten
+  const sp = await call('sperre-status').catch(() => null);
+  if (sp && !sp.touch && !sp.passwort && !localStorage.getItem('fa-pw-angeboten')) { localStorage.setItem('fa-pw-angeboten', '1'); passwortDialog(false); }
 })();

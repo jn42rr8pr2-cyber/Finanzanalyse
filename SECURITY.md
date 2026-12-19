@@ -10,7 +10,7 @@ Finanzanalyse verarbeitet sensible Finanzdaten. Sie bleiben auf dem eigenen Rech
 
 ## Zugriff
 - Mac: Touch ID beim Start, nach Ruhezustand, Bildschirmsperre und 15 Minuten ohne Eingabe (abschaltbar).
-- Windows: keine eigene Sperre, Schutz über das Windows-Konto.
+- Windows (und Mac ohne Touch ID): App-Passwort (mind. 9 Zeichen, Groß-/Kleinbuchstaben, Zahl, Sonderzeichen), gespeichert nur als scrypt-Hash in `sperre.json`; gleiche Sperrzeitpunkte, Wartezeit nach Fehlversuchen. Es ist eine Zugangssperre: Die Daten selbst bleiben über das Windows-Konto verschlüsselt.
 - iPhone-Web-App: Daten nur im Arbeitsspeicher, Sperre nach 15 Minuten ohne Eingabe oder 5 Minuten im Hintergrund.
 
 ## Netzwerk

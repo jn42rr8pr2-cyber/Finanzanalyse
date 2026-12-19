@@ -5,6 +5,7 @@ const ERLAUBT = new Set([
   'entsperren',
   'sperre-status',
   'sperre-setzen',
+  'passwort-setzen',
   'daten-laden',
   'daten-speichern',
   'datenordner',

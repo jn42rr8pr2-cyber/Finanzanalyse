@@ -78,10 +78,19 @@ app.on('web-contents-created', (_e, wc) => {
 // ---------- Touch ID (nur macOS) ----------
 const sperrDatei = () => path.join(app.getPath('userData'), 'sperre.json');
 const touchVerfuegbar = () => process.platform === 'darwin' && systemPreferences.canPromptTouchID();
-const touchAn = () => { try { return JSON.parse(fs.readFileSync(sperrDatei(), 'utf8')).touchId !== false; } catch { return true; } };
-let entsperrt = false;
+const sperrLesen = () => { try { return JSON.parse(fs.readFileSync(sperrDatei(), 'utf8')); } catch { return {}; } };
+const sperrSchreiben = (x) => fs.writeFileSync(sperrDatei(), JSON.stringify({ ...sperrLesen(), ...x }));
+const touchAn = () => sperrLesen().touchId !== false;
+const touchAktiv = () => touchVerfuegbar() && touchAn();
+// App-Passwort (vor allem für Windows): nur ein scrypt-Hash wird gespeichert
+const pwDaten = () => sperrLesen().passwort || null;
+const pwHash = (pw, salt) => crypto.scryptSync(String(pw).normalize('NFC'), Buffer.from(salt, 'base64'), 32, { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+const pwPruefen = (pw) => { const d = pwDaten(); if (!d) return true; const h = pwHash(pw, d.salt); return crypto.timingSafeEqual(h, Buffer.from(d.hash, 'base64')); };
+const pwRegel = (pw) => typeof pw === 'string' && pw.length >= 9 && /[a-z]/.test(pw) && /[A-Z]/.test(pw) && /\d/.test(pw) && /[^A-Za-z0-9]/.test(pw);
+const sperreAktiv = () => touchAktiv() || !!pwDaten();
+let entsperrt = false; let fehlversuche = 0;
 const OHNE_SPERRE = new Set(['entsperren', 'sperre-status']);
-function sperren() { if (!touchVerfuegbar() || !touchAn()) return; entsperrt = false; if (win && !win.isDestroyed()) win.reload(); }
+function sperren() { if (!sperreAktiv()) return; entsperrt = false; if (win && !win.isDestroyed()) win.reload(); }
 
 const handle = (name, fn) => ipcMain.handle(name, async (e, ...args) => {
   if (!vomFenster(e)) return { ok: false, error: 'Nicht erlaubt' };
@@ -90,14 +99,27 @@ const handle = (name, fn) => ipcMain.handle(name, async (e, ...args) => {
   catch (err) { return { ok: false, error: err.message || String(err) }; }
 });
 
-handle('sperre-status', async () => ({ verfuegbar: touchVerfuegbar(), an: touchAn(), entsperrt }));
-handle('entsperren', async () => {
+handle('sperre-status', async () => ({ verfuegbar: touchVerfuegbar(), an: touchAn(), touch: touchAktiv(), passwort: !!pwDaten(), plattform: process.platform, entsperrt }));
+handle('entsperren', async (pw) => {
   if (entsperrt) return true;
-  if (touchVerfuegbar() && touchAn()) await systemPreferences.promptTouchID('die Finanzdaten zu öffnen');
+  if (touchAktiv()) await systemPreferences.promptTouchID('die Finanzdaten zu öffnen');
+  else if (pwDaten()) {
+    if (fehlversuche >= 3) await new Promise((r) => setTimeout(r, Math.min(30000, 1000 * 2 ** (fehlversuche - 3))));
+    if (!pwPruefen(pw || '')) { fehlversuche++; throw new Error('Falsches Passwort'); }
+    fehlversuche = 0;
+  }
   entsperrt = true;
   return true;
 });
-handle('sperre-setzen', async (an) => { fs.writeFileSync(sperrDatei(), JSON.stringify({ touchId: !!an })); return !!an; });
+handle('sperre-setzen', async (an) => { sperrSchreiben({ touchId: !!an }); return !!an; });
+handle('passwort-setzen', async (alt, neu) => {
+  if (pwDaten() && !pwPruefen(alt || '')) throw new Error('Das bisherige Passwort stimmt nicht.');
+  if (neu == null) { const d = sperrLesen(); delete d.passwort; fs.writeFileSync(sperrDatei(), JSON.stringify(d)); return false; }
+  if (!pwRegel(neu)) throw new Error('Mindestens 9 Zeichen mit Groß- und Kleinbuchstaben, Zahl und Sonderzeichen.');
+  const salt = crypto.randomBytes(16).toString('base64');
+  sperrSchreiben({ passwort: { salt, hash: pwHash(neu, salt).toString('base64') } });
+  return true;
+});
 
 // ---------- Daten ----------
 handle('daten-laden', async () => {
