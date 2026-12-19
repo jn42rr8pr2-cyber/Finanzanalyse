@@ -514,7 +514,7 @@ function renderEinst() {
 function render() {
   const gr = gruppeVon(ui.tab).id;
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.gruppe === gr));
-  const fn = { uebersicht: renderUebersicht, positionen: renderPositionen, analyse: renderAnalyse, dividenden: renderDividenden, steuern: renderSteuern, watchlist: renderWatchlist, banalyse: renderBudgetAnalyse, sankey: renderSankey, budgets: renderBudgets,
+  const fn = { uebersicht: renderUebersicht, positionen: renderPositionen, analyse: renderAnalyse, dividenden: renderDividenden, steuern: renderSteuern, vorab: renderVorab, splanung: renderSteuerPlanung, watchlist: renderWatchlist, banalyse: renderBudgetAnalyse, sankey: renderSankey, budgets: renderBudgets,
     pruefung: renderPruefung, depot: renderDepot, look: renderLook, verkauf: renderVerkauf, kinder: renderKinder, budget: renderBudget, buchungen: renderBuchungen, wp: renderWp, regeln: renderRegeln, einst: renderEinst }[ui.tab] || renderUebersicht;
   const scroll = $('main').scrollTop;
   $('main').innerHTML = subnav() + fn();
@@ -618,6 +618,7 @@ $('main').addEventListener('change', (e) => {
   if (e.target.id === 'vkStueck') { ui.vkStueck = zahlDe(v) || 0; ui.vkModus = 'stueck'; return render(); }
   if (e.target.id === 'vkNetto') { ui.vkNetto = zahlDe(v) || 0; ui.vkModus = 'netto'; return render(); }
   if (d.steuer) { B.einst.steuer = B.einst.steuer || {}; B.einst.steuer[d.steuer] = d.steuer === 'steuersatz' ? (zahlDe(v) || 0) / 100 : d.steuer === 'kirchensteuer' ? +v : (zahlDe(v) || 0); geaendert(false); return render(); }
+  if (d.steuerp) { B.einst.steuer = B.einst.steuer || {}; B.einst.steuer[d.steuerp] = e.target.type === 'checkbox' ? v : (zahlDe(v) || 0) / 100; geaendert(false); return render(); }
   if (d.steuertf) { B.einst.steuer = B.einst.steuer || {}; B.einst.steuer.tf = { ...(B.einst.steuer.tf || {}), [d.steuertf]: +v }; geaendert(false); return render(); }
   if (d.kana) { ui.kinderAna[d.kana] = v; return render(); }
   if (e.target.id === 'onlineKurse') { B.einst.online = v; geaendert(false); if (v) kurseHolen(false); return; }

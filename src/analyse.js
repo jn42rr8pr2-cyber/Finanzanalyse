@@ -197,8 +197,9 @@
 
   // ---------- Steuern ----------
   // Vorabpauschale eines Jahres je Depot (Schätzung, Stand heute für das laufende Jahr)
-  function vorabpauschale(trades, reihe, jahr, heute, { teilfreistellung = 0.3, kist = 0 } = {}) {
-    const bz = BASISZINS[jahr];
+  const steuersatz = (kist) => (kist ? 0.25 / (1 + kist / 4) * (1 + 0.055 + kist) : 0.26375);
+  function vorabpauschale(trades, reihe, jahr, heute, { teilfreistellung = 0.3, tf = {}, kist = 0, basiszins = null, endFaktor = 1 } = {}) {
+    const bz = BASISZINS[jahr] ?? basiszins;
     if (bz == null) return { jahr, basiszins: null, depots: [], summe: 0, steuer: 0 };
     const start = `${jahr - 1}-12-31`; const ende = jahr === +heute.slice(0, 4) ? heute : `${jahr}-12-31`;
     const gruppen = {};
@@ -208,8 +209,10 @@
       const [ordner, isin] = key.split('|');
       const name = (ts.find((t) => t.name) || {}).name || isin;
       if (!istFonds(assetklasse(isin, name))) continue;
-      const p0 = kursAm(reihe, isin, start); const p1 = kursAm(reihe, isin, ende);
-      if (!p0 || !p1) continue;
+      const p0 = kursAm(reihe, isin, start); const p1r = kursAm(reihe, isin, ende);
+      if (!p0 || !p1r) continue;
+      const p1 = ende === heute ? p1r * endFaktor : p1r;
+      const tfI = tf[isin] ?? teilfreistellung;
       const sort = [...ts].sort((a, b) => a.datum.localeCompare(b.datum));
       // Ausschüttung je Anteil im Jahr
       let dist = 0;
@@ -227,19 +230,46 @@
       }
       const vp = gewichtet * jeAnteil;
       const d = (depots[ordner] = depots[ordner] || { ordner, vp: 0, steuerpflichtig: 0, posten: [] });
-      d.vp += vp; d.steuerpflichtig += vp * (1 - teilfreistellung); d.posten.push({ isin, name, vp, jeAnteil, anteile: gewichtet });
+      d.vp += vp; d.steuerpflichtig += vp * (1 - tfI); d.posten.push({ isin, name, vp, jeAnteil, anteile: gewichtet, p0, p1, basis, dist });
     }
-    const satz = kist ? 0.25 / (1 + kist / 4) * (1 + 0.055 + kist) : 0.26375;
+    const satz = steuersatz(kist);
     const liste = Object.values(depots).filter((d) => d.vp >= 0.5).map((d) => ({ ...d, steuer: d.steuerpflichtig * satz })).sort((a, b) => b.vp - a.vp);
     return { jahr, basiszins: bz, depots: liste, summe: liste.reduce((s, d) => s + d.vp, 0), steuerpflichtig: liste.reduce((s, d) => s + d.steuerpflichtig, 0), steuer: liste.reduce((s, d) => s + d.steuer, 0) };
   }
 
+  // Vorabpauschale eines künftigen Jahres: heutiger Bestand und Kurs als Startwert, Annahmen für Basiszins, Kursentwicklung und Sparrate
+  function vpPrognose(trades, reihe, jahr, heute, { basiszins = 0.03, wachstum = 0.05, teilfreistellung = 0.3, tf = {}, kist = 0, sparrate = {} } = {}) {
+    const gruppen = {};
+    for (const t of trades) if (t.isin) (gruppen[t.ordner + '|' + t.isin] = gruppen[t.ordner + '|' + t.isin] || []).push(t);
+    const depots = {}; const vor = plusTage(heute, -365);
+    for (const [key, ts] of Object.entries(gruppen)) {
+      const [ordner, isin] = key.split('|');
+      const name = (ts.find((t) => t.name) || {}).name || isin;
+      if (!istFonds(assetklasse(isin, name))) continue;
+      const n = ts.reduce((s, t) => s + wirkung(t), 0);
+      const p0 = kursAm(reihe, isin, heute);
+      if (!p0 || n <= 1e-6) continue;
+      const dist12 = ts.filter((t) => t.typ === 'dividende' && t.datum > vor).reduce((s, t) => s + (t.betrag || 0), 0) / n;
+      const basis = p0 * basiszins * 0.7;
+      const jeAnteil = Math.max(0, Math.min(basis, p0 * wachstum + dist12) - dist12);
+      const rate = sparrate[ordner + '|' + isin] || 0; // € je Monat
+      const sparAnteile = rate > 0 ? Array.from({ length: 12 }, (_, m) => rate / (p0 * (1 + wachstum * m / 12)) * (12 - m - 1) / 12).reduce((a, b) => a + b, 0) : 0; // Kauf Anfang jedes Monats, ab Folgemonat gezählt
+      const vp = (n + sparAnteile) * jeAnteil;
+      const tfI = tf[isin] ?? teilfreistellung;
+      const d = (depots[ordner] = depots[ordner] || { ordner, vp: 0, steuerpflichtig: 0, posten: [] });
+      d.vp += vp; d.steuerpflichtig += vp * (1 - tfI); d.posten.push({ isin, name, vp, jeAnteil, anteile: n, p0, basis, dist: dist12 });
+    }
+    const satz = steuersatz(kist);
+    const liste = Object.values(depots).filter((d) => d.vp >= 0.5).map((d) => ({ ...d, steuer: d.steuerpflichtig * satz })).sort((a, b) => b.vp - a.vp);
+    return { jahr, basiszins, depots: liste, summe: liste.reduce((s, d) => s + d.vp, 0), steuerpflichtig: liste.reduce((s, d) => s + d.steuerpflichtig, 0), steuer: liste.reduce((s, d) => s + d.steuer, 0) };
+  }
+
   // Ausgeschöpfter Freibetrag im Jahr je Depot (Schätzung: realisierte Gewinne, Ausschüttungen, Vorabpauschale des Vorjahres)
-  function freibetragGenutzt(trades, verkaeufe, vpVorjahr, jahr, { teilfreistellung = 0.3 } = {}) {
+  function freibetragGenutzt(trades, verkaeufe, vpVorjahr, jahr, { teilfreistellung = 0.3, tf = {} } = {}) {
     const j = String(jahr); const out = {};
     const add = (o, x) => { out[o] = (out[o] || 0) + x; };
-    for (const v of verkaeufe) if (v.datum.slice(0, 4) === j && v.isin !== 'BTC') add(v.ordner, v.gewinn * (istFonds(assetklasse(v.isin, v.name)) ? 1 - teilfreistellung : 1));
-    for (const t of trades) if (t.typ === 'dividende' && t.datum.slice(0, 4) === j) add(t.ordner, (t.betrag || 0) * (istFonds(assetklasse(t.isin, t.name)) ? 1 - teilfreistellung : 1));
+    for (const v of verkaeufe) if (v.datum.slice(0, 4) === j && v.isin !== 'BTC') add(v.ordner, v.gewinn * (istFonds(assetklasse(v.isin, v.name)) ? 1 - (tf[v.isin] ?? teilfreistellung) : 1));
+    for (const t of trades) if (t.typ === 'dividende' && t.datum.slice(0, 4) === j) add(t.ordner, (t.betrag || 0) * (istFonds(assetklasse(t.isin, t.name)) ? 1 - (tf[t.isin] ?? teilfreistellung) : 1));
     for (const d of (vpVorjahr && vpVorjahr.depots) || []) add(d.ordner, d.steuerpflichtig);
     return out;
   }
@@ -280,5 +310,5 @@
   // Monate einer Periode (für Monatsbudgets)
   const monateIn = (p, art) => (art === 'jahr' ? 12 : art === 'quartal' ? 3 : 1);
 
-  return { zeitraum, stichtage, wertReihe, twror, izf, kennzahlen, jahresrenditen, assetklasse, istFonds, topFlop, tagesaenderung, dividenden, vorabpauschale, freibetragGenutzt, budgetPerioden, periodeVon, periodenFolge, verschiebe, monateIn, kursAm, INFLATION, BASISZINS, inflationJahr, plusTage };
+  return { zeitraum, stichtage, wertReihe, twror, izf, kennzahlen, jahresrenditen, assetklasse, istFonds, topFlop, tagesaenderung, dividenden, vorabpauschale, vpPrognose, steuersatz, freibetragGenutzt, budgetPerioden, periodeVon, periodenFolge, verschiebe, monateIn, kursAm, INFLATION, BASISZINS, inflationJahr, plusTage };
 });
