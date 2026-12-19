@@ -519,7 +519,7 @@ function render() {
   const scroll = $('main').scrollTop;
   $('main').innerHTML = subnav() + fn();
   $('main').scrollTop = scroll;
-  if ($('touchZeile')) call('sperre-status').then((t) => { if (t && $('touchZeile')) $('touchZeile').innerHTML = (t.verfuegbar ? `<label style="display:block;margin-bottom:8px"><input type="checkbox" id="touchAn" ${t.an ? 'checked' : ''}> Beim Start und nach dem Sperren des Macs mit Touch ID entsperren</label>` : '') + (t.verfuegbar && t.an ? '' : `<p style="margin:0 0 8px">App-Passwort: <b>${t.passwort ? 'aktiv' : 'aus'}</b> <button id="pwSetzen">${t.passwort ? 'Ändern …' : 'Festlegen …'}</button></p>`); }).catch(() => {});
+  if ($('touchZeile')) call('sperre-status').then((t) => { if (t && $('touchZeile')) $('touchZeile').innerHTML = (t.verfuegbar ? `<label style="display:block;margin-bottom:8px"><input type="checkbox" id="touchAn" ${t.an ? 'checked' : ''}> Beim Start und nach dem Sperren des Macs mit Touch ID entsperren</label>` : '') + (t.verfuegbar && t.an ? '' : `<p style="margin:0 0 8px">App-Passwort: <b>${t.passwort ? 'aktiv' : 'aus'}</b> <button id="pwSetzen">${t.passwort ? 'Ändern …' : 'Festlegen …'}</button></p>`) + `<p style="margin:0 0 8px">Google Authenticator: <b>${t.totp ? 'aktiv' : 'aus'}</b> <button id="totpSetzen">${t.totp ? 'Abschalten …' : 'Einrichten …'}</button></p>`; }).catch(() => {});
   if ($('autoStatus')) call('auto-export-status').then((a) => { if ($('autoStatus')) $('autoStatus').innerHTML = a ? `Automatisch aktualisiert: ${esc(a.pfad)} · <button class="link" id="autoAus">ausschalten</button>` : ''; }).catch(() => {});
   const n = Object.keys(B.dateien).length;
   $('stand').textContent = n ? `${n} Dokumente · ${B.buchungen.length} Buchungen · ${B.trades.length} Wertpapier-Buchungen` : '';
@@ -592,6 +592,7 @@ $('main').addEventListener('click', async (e) => {
     } catch (err) { toast(err.message); }
     return;
   }
+  if (e.target.id === 'totpSetzen') { const t = await call('sperre-status'); return totpDialog(t.totp); }
   if (e.target.id === 'pwSetzen') { const t = await call('sperre-status'); return passwortDialog(t.passwort); }
   if (e.target.id === 'autoAus') { await call('auto-export-aus'); render(); toast('Automatischer iPhone-Export ausgeschaltet.'); return; }
   if (e.target.id === 'sichern') {
@@ -693,21 +694,43 @@ $('btnTheme').onclick = () => {
 // ================= START =================
 async function entsperren() {
   const st = await call('sperre-status').catch(() => null);
-  if (!st || st.entsperrt || (!st.touch && !st.passwort)) return call('entsperren');
+  if (!st || st.entsperrt || (!st.touch && !st.passwort && !st.totp)) return call('entsperren');
   const sp = document.createElement('div'); sp.id = 'sperre';
-  sp.innerHTML = st.touch
-    ? '<div><div style="font-size:48px">🔒</div><h2>Finanzanalyse ist gesperrt</h2><p class="muted" id="sperreText">Mit Touch ID entsperren.</p><p><button class="primary" id="sperreKnopf">Mit Touch ID entsperren</button></p></div>'
-    : '<form id="sperreForm"><div style="font-size:48px">🔒</div><h2>Finanzanalyse ist gesperrt</h2><p><input type="password" id="sperrePw" placeholder="Passwort" autocomplete="current-password" style="width:260px"></p><p class="muted" id="sperreText"></p><p><button class="primary" id="sperreKnopf" type="submit">Entsperren</button></p></form>';
+  const pwFeld = !st.touch && st.passwort ? '<p><input type="password" id="sperrePw" placeholder="Passwort" autocomplete="current-password" style="width:260px"></p>' : '';
+  const codeFeld = st.totp ? '<p><input id="sperreCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="6-stelliger Code" style="width:260px;text-align:center;letter-spacing:2px"></p>' : '';
+  sp.innerHTML = `<form id="sperreForm"><div style="font-size:48px">🔒</div><h2>Finanzanalyse ist gesperrt</h2>${pwFeld}${codeFeld}<p class="muted" id="sperreText">${st.touch ? 'Mit Touch ID entsperren.' : ''}</p><p><button class="primary" id="sperreKnopf" type="submit">${st.touch ? 'Mit Touch ID entsperren' : 'Entsperren'}</button></p></form>`;
   document.body.appendChild(sp);
-  if (!st.touch) setTimeout(() => $('sperrePw').focus(), 50);
+  const erstes = () => $('sperrePw') || $('sperreCode') || $('sperreKnopf');
+  setTimeout(() => erstes().focus(), 50);
   for (;;) {
-    if (!st.touch) await new Promise((r) => { $('sperreForm').onsubmit = (ev) => { ev.preventDefault(); r(); }; });
-    try { await call('entsperren', st.touch ? undefined : $('sperrePw').value); sp.remove(); return; }
+    await new Promise((r) => { $('sperreForm').onsubmit = (ev) => { ev.preventDefault(); r(); }; });
+    try { await call('entsperren', $('sperrePw') ? $('sperrePw').value : undefined, $('sperreCode') ? $('sperreCode').value : undefined); sp.remove(); return; }
     catch (e) {
-      $('sperreText').textContent = st.touch ? 'Nicht entsperrt. Erneut versuchen?' : 'Falsches Passwort.';
-      if (st.touch) await new Promise((r) => { $('sperreKnopf').onclick = r; });
-      else { $('sperrePw').value = ''; $('sperrePw').focus(); }
+      $('sperreText').textContent = /Fehlversuche|Code|Passwort/.test(e.message) ? e.message + '.' : 'Nicht entsperrt. Erneut versuchen?';
+      if ($('sperrePw')) $('sperrePw').value = '';
+      if ($('sperreCode')) $('sperreCode').value = '';
+      erstes().focus();
     }
+  }
+}
+
+// Google Authenticator einrichten oder abschalten
+async function totpDialog(aktiv) {
+  if (aktiv) {
+    const f = await dialog('<h2>Google Authenticator abschalten</h2><p><label>Aktueller Code <input name="code" inputmode="numeric" autocomplete="one-time-code"></label></p>', [['Abbrechen', null], ['Abschalten', 'form', true]]);
+    if (!f) return;
+    try { await call('totp-aus', f.code); toast('Google Authenticator ist abgeschaltet.'); render(); } catch (err) { toast(err.message); }
+    return;
+  }
+  let t; try { t = await call('totp-start'); } catch (err) { return toast(err.message); }
+  for (;;) {
+    const f = await dialog(`<h2>Google Authenticator einrichten</h2><p class="small">In der App auf „+“ › „QR-Code scannen“ tippen. Danach den angezeigten Code eingeben. Ab dann fragt die Finanzanalyse beim Entsperren zusätzlich nach dem Code.</p>
+      <p style="text-align:center"><img src="${t.qr}" alt="QR-Code" width="220" height="220" style="background:#fff;padding:6px;border-radius:8px"></p>
+      <p class="small muted">Ohne Kamera: „Einrichtungsschlüssel eingeben“, Name Finanzanalyse, Schlüssel <code>${esc(t.schluessel)}</code>, zeitbasiert.</p>
+      <p><label>Code aus der App <input name="code" inputmode="numeric" autocomplete="one-time-code"></label></p>
+      <p class="small muted">Handy verloren? Dann im Datenordner sperre.json löschen. Damit sind App-Passwort und Code-Abfrage zurückgesetzt, die Daten bleiben erhalten.</p>`, [['Abbrechen', null], ['Aktivieren', 'form', true]]);
+    if (!f) return;
+    try { await call('totp-bestaetigen', f.code); toast('Google Authenticator ist aktiv.'); return render(); } catch (err) { toast(err.message); }
   }
 }
 
