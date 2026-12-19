@@ -94,7 +94,19 @@ const pwDaten = () => sperrLesen().passwort || null;
 const pwHash = (pw, salt) => crypto.scryptSync(String(pw).normalize('NFC'), Buffer.from(salt, 'base64'), 32, { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
 const pwPruefen = (pw) => { const d = pwDaten(); if (!d) return true; const h = pwHash(pw, d.salt); return crypto.timingSafeEqual(h, Buffer.from(d.hash, 'base64')); };
 const pwRegel = (pw) => typeof pw === 'string' && pw.length >= 9 && /[a-z]/.test(pw) && /[A-Z]/.test(pw) && /\d/.test(pw) && /[^A-Za-z0-9]/.test(pw);
-const sperreAktiv = () => touchAktiv() || !!pwDaten();
+// Google Authenticator (TOTP): Geheimnis per safeStorage verschlüsselt in sperre.json
+const TOTP = require('./src/totp');
+const totpAktiv = () => !!(sperrLesen().totp && sperrLesen().totp.geheim);
+const totpGeheim = () => safeStorage.decryptString(Buffer.from(sperrLesen().totp.geheim, 'base64'));
+let totpNeu = null; // beim Einrichten, bis der erste Code bestätigt ist
+function totpPruefen(code) {
+  const t = sperrLesen().totp;
+  const z = TOTP.pruefe(Buffer.from(totpGeheim(), 'base64'), code, { zuletzt: t.zuletzt ?? -1 });
+  if (z == null) return false;
+  sperrSchreiben({ totp: { ...t, zuletzt: z } }); // derselbe Code gilt nur einmal
+  return true;
+}
+const sperreAktiv = () => touchAktiv() || !!pwDaten() || totpAktiv();
 let entsperrt = false;
 const OHNE_SPERRE = new Set(['entsperren', 'sperre-status']);
 function sperren() { if (!sperreAktiv()) return; entsperrt = false; if (win && !win.isDestroyed()) win.reload(); }
@@ -106,18 +118,38 @@ const handle = (name, fn) => ipcMain.handle(name, async (e, ...args) => {
   catch (err) { return { ok: false, error: err.message || String(err) }; }
 });
 
-handle('sperre-status', async () => ({ verfuegbar: touchVerfuegbar(), an: touchAn(), touch: touchAktiv(), passwort: !!pwDaten(), plattform: process.platform, entsperrt }));
-handle('entsperren', async (pw) => {
+handle('sperre-status', async () => ({ verfuegbar: touchVerfuegbar(), an: touchAn(), touch: touchAktiv(), passwort: !!pwDaten(), totp: totpAktiv(), plattform: process.platform, entsperrt }));
+handle('entsperren', async (pw, code) => {
   if (entsperrt) return true;
+  // Fehlversuche überleben einen Neustart (in sperre.json): ab dem 3. Versuch wachsende Wartezeit
+  const f = sperrLesen().fehl || { n: 0, bis: 0 };
+  if (Date.now() < f.bis) throw new Error(`Zu viele Fehlversuche. Bitte ${Math.ceil((f.bis - Date.now()) / 1000)} Sekunden warten.`);
+  const fehler = (text) => { const n = f.n + 1; sperrSchreiben({ fehl: { n, bis: n >= 3 ? Date.now() + Math.min(5 * 60000, 1000 * 2 ** (n - 2)) : 0 } }); throw new Error(text); };
   if (touchAktiv()) await systemPreferences.promptTouchID('die Finanzdaten zu öffnen');
-  else if (pwDaten()) {
-    // Fehlversuche überleben einen Neustart (in sperre.json): ab dem 3. Versuch wachsende Wartezeit
-    const f = sperrLesen().fehl || { n: 0, bis: 0 };
-    if (Date.now() < f.bis) throw new Error(`Zu viele Fehlversuche. Bitte ${Math.ceil((f.bis - Date.now()) / 1000)} Sekunden warten.`);
-    if (!pwPruefen(pw || '')) { const n = f.n + 1; sperrSchreiben({ fehl: { n, bis: n >= 3 ? Date.now() + Math.min(5 * 60000, 1000 * 2 ** (n - 2)) : 0 } }); throw new Error('Falsches Passwort'); }
-    sperrSchreiben({ fehl: { n: 0, bis: 0 } });
-  }
+  else if (pwDaten() && !pwPruefen(pw || '')) fehler('Falsches Passwort');
+  if (totpAktiv() && !totpPruefen(code)) fehler('Falscher oder schon benutzter Code');
+  sperrSchreiben({ fehl: { n: 0, bis: 0 } });
   entsperrt = true;
+  return true;
+});
+handle('totp-start', async () => {
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Die Verschlüsselung des Betriebssystems ist nicht verfügbar.');
+  totpNeu = TOTP.neuesGeheimnis();
+  const uri = TOTP.uri(totpNeu, 'Finanzanalyse');
+  return { uri, schluessel: TOTP.base32(totpNeu).replace(/(.{4})/g, '$1 ').trim(), qr: await require('qrcode').toDataURL(uri, { margin: 1, width: 220 }) };
+});
+handle('totp-bestaetigen', async (code) => {
+  if (!totpNeu) throw new Error('Bitte die Einrichtung neu starten.');
+  const z = TOTP.pruefe(totpNeu, code);
+  if (z == null) throw new Error('Der Code stimmt nicht. Uhrzeit am Handy prüfen und neuen Code eingeben.');
+  sperrSchreiben({ totp: { geheim: safeStorage.encryptString(totpNeu.toString('base64')).toString('base64'), zuletzt: z } });
+  totpNeu = null;
+  return true;
+});
+handle('totp-aus', async (code) => {
+  if (!totpAktiv()) return true;
+  if (!totpPruefen(code)) throw new Error('Der Code stimmt nicht.');
+  const d = sperrLesen(); delete d.totp; fs.writeFileSync(sperrDatei(), JSON.stringify(d));
   return true;
 });
 handle('sperre-setzen', async (an) => { sperrSchreiben({ touchId: !!an }); return !!an; });

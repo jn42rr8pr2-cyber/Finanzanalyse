@@ -1,6 +1,6 @@
 {
   "name": "finanzanalyse",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Budget- und Depotanalyse aus Bank-Unterlagen (lokal)",
   "main": "main.js",
   "scripts": {
@@ -59,6 +59,7 @@
   },
   "dependencies": {
     "pdfjs-dist": "^4.10.38",
+    "qrcode": "^1.5.4",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
