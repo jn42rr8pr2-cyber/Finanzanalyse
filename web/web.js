@@ -3,6 +3,17 @@
 (function () {
   const $ = (id) => document.getElementById(id);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  // Updates sichtbar machen: Version anzeigen und melden, wenn sich der Code geändert hat
+  const VERSION = '__VERSION__';
+  const vorher = localStorage.getItem('fa-web-version');
+  if (vorher !== VERSION) localStorage.setItem('fa-web-version', VERSION);
+  const zeigeVersion = () => {
+    const v = document.createElement('p'); v.className = 'muted small'; v.id = 'webVersion';
+    v.textContent = `App-Version ${VERSION}` + (vorher && vorher !== VERSION ? ` · aktualisiert (vorher ${vorher})` : '');
+    if (vorher && vorher !== VERSION) v.style.fontWeight = '600';
+    (document.getElementById('tresor') || document.body).appendChild(v);
+  };
+  if (document.readyState === 'loading') addEventListener('DOMContentLoaded', zeigeVersion); else zeigeVersion();
 
   // ---- IndexedDB: nur die verschlüsselte Datei ----
   const db = () => new Promise((res, rej) => { const r = indexedDB.open('finanzanalyse', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });

@@ -15,31 +15,43 @@
     const r = new Blob([bytes]).stream().pipeThrough(new S(wie));
     return new Uint8Array(await new Response(r).arrayBuffer());
   }
+  const MIN_LAENGE = 12; // Passphrase: gegen Offline-Raten zählt vor allem die Länge
+  const RUNDEN_MIN = 100000; const RUNDEN_MAX = 2000000; // Kopfdaten stammen aus der Datei: Grenzen gegen Blockade
   async function schluessel(pw, salt, runden) {
+    if (!(runden >= RUNDEN_MIN && runden <= RUNDEN_MAX)) throw new Error('Ungültige Export-Datei.');
     const k = await sub().importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
     return sub().deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: runden }, k, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   }
 
+  const aad = (h) => new TextEncoder().encode(JSON.stringify([h.art, h.version, h.erstellt, h.kdf, h.runden, h.gzip, h.salt, h.iv]));
   async function verschluessele(obj, pw) {
-    if (!pw || pw.length < 8) throw new Error('Das Passwort braucht mindestens 8 Zeichen.');
+    if (!pw || pw.length < MIN_LAENGE) throw new Error(`Das Passwort braucht mindestens ${MIN_LAENGE} Zeichen.`);
+    pw = pw.normalize('NFC'); // gleiche Bytes auf Windows, Mac und iPhone
     let roh = new TextEncoder().encode(JSON.stringify(obj));
     const gz = typeof CompressionStream !== 'undefined';
     if (gz) roh = await strom(roh, 'zu', 'gzip');
     const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
     const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
     const k = await schluessel(pw, salt, RUNDEN);
-    const ct = new Uint8Array(await sub().encrypt({ name: 'AES-GCM', iv }, k, roh));
-    return JSON.stringify({ art: 'finanzanalyse-export', version: 1, erstellt: new Date().toISOString(), kdf: 'PBKDF2-SHA256', runden: RUNDEN, gzip: gz, salt: b64(salt), iv: b64(iv), daten: b64(ct) });
+    const kopf = { art: 'finanzanalyse-export', version: 2, erstellt: new Date().toISOString(), kdf: 'PBKDF2-SHA256', runden: RUNDEN, gzip: gz, salt: b64(salt), iv: b64(iv) };
+    // Version 2: Kopfdaten sind mit authentifiziert (AES-GCM additionalData)
+    const ct = new Uint8Array(await sub().encrypt({ name: 'AES-GCM', iv, additionalData: aad(kopf) }, k, roh));
+    return JSON.stringify({ ...kopf, daten: b64(ct) });
   }
 
   async function entschluessele(text, pw) {
     let h;
     try { h = typeof text === 'string' ? JSON.parse(text) : text; } catch (e) { throw new Error('Keine Export-Datei der Finanzanalyse.'); }
     if (!h || h.art !== 'finanzanalyse-export') throw new Error('Keine Export-Datei der Finanzanalyse.');
-    const k = await schluessel(pw, unb64(h.salt), h.runden || RUNDEN);
-    let roh;
-    try { roh = new Uint8Array(await sub().decrypt({ name: 'AES-GCM', iv: unb64(h.iv) }, k, unb64(h.daten))); }
-    catch (e) { throw new Error('Falsches Passwort oder beschädigte Datei.'); }
+    const opt = { name: 'AES-GCM', iv: unb64(h.iv) };
+    if (h.version >= 2) opt.additionalData = aad(h);
+    let roh = null;
+    // erst NFC (so wird seit Version 2 verschlüsselt), dann das Passwort wie eingegeben
+    for (const p of [...new Set([String(pw).normalize('NFC'), String(pw)])]) {
+      const k = await schluessel(p, unb64(h.salt), h.runden || RUNDEN);
+      try { roh = new Uint8Array(await sub().decrypt(opt, k, unb64(h.daten))); break; } catch (e) { /* nächster Versuch */ }
+    }
+    if (!roh) throw new Error('Falsches Passwort oder beschädigte Datei.');
     if (h.gzip) roh = await strom(roh, 'auf', 'gzip');
     return { daten: JSON.parse(new TextDecoder().decode(roh)), erstellt: h.erstellt };
   }
@@ -51,5 +63,5 @@
     return d;
   }
 
-  return { verschluessele, entschluessele, exportInhalt, RUNDEN };
+  return { verschluessele, entschluessele, exportInhalt, RUNDEN, MIN_LAENGE };
 });

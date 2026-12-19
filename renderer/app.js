@@ -582,7 +582,7 @@ $('main').addEventListener('click', async (e) => {
       <p><label><input type="checkbox" name="auto" checked> Nach jedem Einlesen und Kursabruf automatisch aktualisieren</label></p><p class="small muted">Dafür wird das Passwort verschlüsselt im System-Schlüsselbund dieses Rechners gespeichert (Windows: Anmeldekonto, Mac: Schlüsselbund). Die Datei wird dann immer am selben Ort überschrieben.</p>`, [['Abbrechen', null], ['Exportieren', 'form', true]]);
     if (!f) return;
     if (f.pw1 !== f.pw2) return toast('Die Passwörter stimmen nicht überein.');
-    if ((f.pw1 || '').length < 9) return toast('Bitte mindestens 9 Zeichen verwenden.');
+    if ((f.pw1 || '').length < Tresor.MIN_LAENGE) return toast(`Bitte mindestens ${Tresor.MIN_LAENGE} Zeichen verwenden, am besten eine Passphrase aus mehreren Wörtern.`);
     try {
       toast('Verschlüssele …');
       const text = await Tresor.verschluessele(Tresor.exportInhalt(B), f.pw1);
@@ -599,7 +599,7 @@ $('main').addEventListener('click', async (e) => {
       <p><label>Passwort <input type="password" name="pw1" autocomplete="new-password"></label></p><p><label>Wiederholen <input type="password" name="pw2" autocomplete="new-password"></label></p>`, [['Abbrechen', null], ['Speichern', 'form', true]]);
     if (!f) return;
     if (f.pw1 !== f.pw2) return toast('Die Passwörter stimmen nicht überein.');
-    if ((f.pw1 || '').length < 9) return toast('Bitte mindestens 9 Zeichen verwenden.');
+    if ((f.pw1 || '').length < Tresor.MIN_LAENGE) return toast(`Bitte mindestens ${Tresor.MIN_LAENGE} Zeichen verwenden, am besten eine Passphrase aus mehreren Wörtern.`);
     try { const text = await Tresor.verschluessele(B, f.pw1); const pf = await call('sicherung-speichern', { art: 'finanzanalyse-sicherung-verschluesselt', version: 1, daten: text }); if (pf) toast('Gespeichert: ' + pf); } catch (err) { toast(err.message); }
     return;
   }

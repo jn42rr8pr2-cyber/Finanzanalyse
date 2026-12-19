@@ -52,7 +52,14 @@ function createWindow() {
 app.setAboutPanelOptions({ copyright: 'Felix Bartels · erstellt mit Claude Opus 5.5' });
 app.whenReady().then(() => {
   // Kein Netzwerkzugriff aus dem Fenster heraus
-  session.defaultSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: /^https?:/i.test(d.url) }));
+  // Fenster: nur lokale Dateien (file:, data:, devtools), alles andere sperren; keine Berechtigungen
+  session.defaultSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(file|data|devtools|chrome-extension):/i.test(d.url) }));
+  session.defaultSession.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+  // Kurs-Sitzung: jede Anfrage (auch Weiterleitungen) nur zu den Kursdiensten
+  const ks = session.fromPartition('kurse');
+  ks.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !ERLAUBT.test(d.url) }));
+  ks.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
   createWindow();
   // Beim Sperren des Macs oder im Ruhezustand wieder sperren
   powerMonitor.on('lock-screen', sperren);
@@ -88,7 +95,7 @@ const pwHash = (pw, salt) => crypto.scryptSync(String(pw).normalize('NFC'), Buff
 const pwPruefen = (pw) => { const d = pwDaten(); if (!d) return true; const h = pwHash(pw, d.salt); return crypto.timingSafeEqual(h, Buffer.from(d.hash, 'base64')); };
 const pwRegel = (pw) => typeof pw === 'string' && pw.length >= 9 && /[a-z]/.test(pw) && /[A-Z]/.test(pw) && /\d/.test(pw) && /[^A-Za-z0-9]/.test(pw);
 const sperreAktiv = () => touchAktiv() || !!pwDaten();
-let entsperrt = false; let fehlversuche = 0;
+let entsperrt = false;
 const OHNE_SPERRE = new Set(['entsperren', 'sperre-status']);
 function sperren() { if (!sperreAktiv()) return; entsperrt = false; if (win && !win.isDestroyed()) win.reload(); }
 
@@ -104,9 +111,11 @@ handle('entsperren', async (pw) => {
   if (entsperrt) return true;
   if (touchAktiv()) await systemPreferences.promptTouchID('die Finanzdaten zu öffnen');
   else if (pwDaten()) {
-    if (fehlversuche >= 3) await new Promise((r) => setTimeout(r, Math.min(30000, 1000 * 2 ** (fehlversuche - 3))));
-    if (!pwPruefen(pw || '')) { fehlversuche++; throw new Error('Falsches Passwort'); }
-    fehlversuche = 0;
+    // Fehlversuche überleben einen Neustart (in sperre.json): ab dem 3. Versuch wachsende Wartezeit
+    const f = sperrLesen().fehl || { n: 0, bis: 0 };
+    if (Date.now() < f.bis) throw new Error(`Zu viele Fehlversuche. Bitte ${Math.ceil((f.bis - Date.now()) / 1000)} Sekunden warten.`);
+    if (!pwPruefen(pw || '')) { const n = f.n + 1; sperrSchreiben({ fehl: { n, bis: n >= 3 ? Date.now() + Math.min(5 * 60000, 1000 * 2 ** (n - 2)) : 0 } }); throw new Error('Falsches Passwort'); }
+    sperrSchreiben({ fehl: { n: 0, bis: 0 } });
   }
   entsperrt = true;
   return true;
@@ -134,10 +143,12 @@ handle('daten-laden', async () => {
 handle('daten-speichern', async (d) => {
   if (ladenFehlgeschlagen) throw new Error('Speichern gesperrt, weil die vorhandenen Daten nicht gelesen werden konnten.');
   const json = JSON.stringify(d);
-  const verschl = safeStorage.isEncryptionAvailable();
-  const ziel = verschl ? datenDateiVerschl() : datenDatei();
+  // Nie im Klartext speichern: ohne Schlüsselbund lieber abbrechen
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Die Verschlüsselung des Betriebssystems ist nicht verfügbar. Es wurde nichts gespeichert.');
+  const verschl = true;
+  const ziel = datenDateiVerschl();
   const tmp = ziel + '.tmp';
-  fs.writeFileSync(tmp, verschl ? safeStorage.encryptString(json) : json, { mode: 0o600 });
+  fs.writeFileSync(tmp, safeStorage.encryptString(json), { mode: 0o600 });
   fs.renameSync(tmp, ziel);
   if (verschl) fs.rmSync(datenDatei(), { force: true }); // alte Klartext-Datei entfernen
   return true;
@@ -145,6 +156,8 @@ handle('daten-speichern', async (d) => {
 handle('datenordner', async () => { shell.showItemInFolder(fs.existsSync(datenDateiVerschl()) ? datenDateiVerschl() : datenDatei()); return true; });
 
 handle('sicherung-speichern', async (d, name) => {
+  const erlaubt = (d && d.art === 'finanzanalyse-sicherung-verschluesselt' && istTresor(d.daten)) || (d && d.art === 'finanzanalyse-voreinstellungen' && !d.dateien && !d.buchungen && !d.trades);
+  if (!erlaubt) throw new Error('Speichern abgelehnt: Sicherungen nur verschlüsselt.');
   const r = await dialog.showSaveDialog(win, {
     title: name ? 'Voreinstellungen speichern' : 'Sicherung speichern',
     defaultPath: path.join(app.getPath('downloads'), name || `Finanzanalyse-Sicherung-${new Date().toISOString().slice(0, 10)}.json`),
@@ -155,7 +168,10 @@ handle('sicherung-speichern', async (d, name) => {
   return r.filePath;
 });
 // Verschlüsselter Export für die iPhone-Web-App (Standard: iCloud Drive neben dem Finanzen-Ordner)
+// Exporte prüft der Hauptprozess: nur verschlüsselte Umschläge (Tresor), Voreinstellungen ohne Beträge
+const istTresor = (t) => { try { const h = JSON.parse(t); return h && h.art === 'finanzanalyse-export' && typeof h.daten === 'string' && typeof h.iv === 'string' && typeof h.salt === 'string'; } catch { return false; } };
 handle('export-speichern', async (text, ordner) => {
+  if (!istTresor(text)) throw new Error('Export abgelehnt: Die Datei ist nicht verschlüsselt.');
   const basis = ordner && fs.existsSync(path.dirname(ordner)) ? path.dirname(ordner) : app.getPath('documents');
   const r = await dialog.showSaveDialog(win, { title: 'Export für das iPhone speichern', defaultPath: path.join(basis, 'Finanzanalyse-Export.fanx'), filters: [{ name: 'Finanzanalyse-Export', extensions: ['fanx'] }] });
   if (r.canceled || !r.filePath) return null;
@@ -177,6 +193,7 @@ handle('auto-export-schreiben', async (inhalt) => {
   if (!fs.existsSync(path.dirname(a.pfad))) throw new Error('Ordner für den iPhone-Export nicht gefunden: ' + path.dirname(a.pfad));
   const pw = safeStorage.decryptString(Buffer.from(a.pw, 'base64'));
   const text = await require('./src/tresor').verschluessele(inhalt, pw);
+  if (!istTresor(text)) throw new Error('Verschlüsselung fehlgeschlagen');
   const tmp = a.pfad + '.tmp'; fs.writeFileSync(tmp, text); fs.renameSync(tmp, a.pfad);
   return a.pfad;
 });
@@ -221,10 +238,17 @@ function standardOrdner() {
   ];
   return kandidaten.find((k) => fs.existsSync(k)) || '';
 }
+// Nur im Finanzen-Ordner arbeiten: Standardordner oder ein Ordner, den du selbst im Dialog gewählt hast
+const ordnerDatei = () => path.join(app.getPath('userData'), 'ordner.json');
+const gewaehlt = () => { try { return JSON.parse(fs.readFileSync(ordnerDatei(), 'utf8')).ordner || []; } catch { return []; } };
+const erlaubteOrdner = () => [standardOrdner(), ...gewaehlt()].filter(Boolean).map((o) => path.resolve(o));
+const imOrdner = (f) => { if (typeof f !== 'string' || !f) return false; const r = path.resolve(f); return erlaubteOrdner().some((o) => r === o || r.startsWith(o + path.sep)); };
 handle('standard-ordner', async () => standardOrdner());
 handle('ordner-waehlen', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Finanzen-Ordner wählen (je Konto ein Unterordner)', properties: ['openDirectory'] });
-  return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+  if (r.canceled || !r.filePaths[0]) return null;
+  fs.writeFileSync(ordnerDatei(), JSON.stringify({ ordner: [...new Set([...gewaehlt(), r.filePaths[0]])].slice(-5) }));
+  return r.filePaths[0];
 });
 
 function dateienIn(dir, tiefe = 0, out = []) {
@@ -262,6 +286,7 @@ async function lies(f, root) {
 // Liest nur neue oder geänderte Dateien (Pfad, Änderungsdatum, Größe)
 handle('ordner-einlesen', async (root, bekannt, alles) => {
   if (!root || !fs.existsSync(root)) throw new Error('Ordner nicht gefunden: ' + root);
+  if (!imOrdner(root)) throw new Error('Dieser Ordner ist nicht freigegeben. Bitte unter „Eingelesene Unterlagen › ändern“ neu wählen.');
   const alle = dateienIn(root);
   const neu = alle.filter((f) => { if (alles) return true; const b = bekannt[f]; if (!b) return true; const st = fs.statSync(f); return b.mtime !== st.mtimeMs || b.size !== st.size; });
   const out = [];
@@ -274,17 +299,20 @@ handle('ordner-einlesen', async (root, bekannt, alles) => {
   return { gesamt: alle.length, ergebnisse: out };
 });
 handle('rohtext', async (f) => {
+  if (!imOrdner(f)) throw new Error('Datei liegt nicht im Finanzen-Ordner.');
   const s = await pdfZeilen(fs.readFileSync(f));
   return s.map((z, i) => `--- Seite ${i + 1} ---\n` + z.join('\n')).join('\n');
 });
 // Nur Bank-Unterlagen öffnen (shell.openPath würde auch Programme starten)
-handle('datei-oeffnen', async (f) => { if (typeof f === 'string' && /\.(pdf|csv|xlsx?)$/i.test(f) && fs.existsSync(f)) await shell.openPath(f); return true; });
-handle('link-oeffnen', async (u) => { if (/^https:\/\/[\w.-]+\//i.test(u)) await shell.openExternal(u); return true; });
-handle('datei-zeigen', async (f) => { if (f && fs.existsSync(f)) shell.showItemInFolder(f); return true; });
+handle('datei-oeffnen', async (f) => { if (imOrdner(f) && /\.(pdf|csv|xlsx?)$/i.test(f) && fs.existsSync(f)) await shell.openPath(f); return true; });
+// Nur bekannte Seiten (Holdings-Downloads der Anbieter, Kursdienst, Releases)
+const LINKS_OK = /^https:\/\/(www\.ishares\.com|www\.vanguard\.co\.uk|www\.lgim\.com|www\.amundietf\.de|eodhd\.com|github\.com\/jn42rr8pr2-cyber\/)/i;
+handle('link-oeffnen', async (u) => { if (typeof u === 'string' && LINKS_OK.test(u)) await shell.openExternal(u); return true; });
+handle('datei-zeigen', async (f) => { if (imOrdner(f) && fs.existsSync(f)) shell.showItemInFolder(f); return true; });
 
 // ---------- PDF-Bericht ----------
 handle('export-pdf', async (html, baseName) => {
-  const r = await dialog.showSaveDialog(win, { title: 'Bericht als PDF speichern', defaultPath: path.join(app.getPath('documents'), `${baseName}.pdf`), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+  const r = await dialog.showSaveDialog(win, { title: 'Bericht als PDF speichern', defaultPath: path.join(app.getPath('downloads'), `${baseName}.pdf`), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
   if (r.canceled || !r.filePath) return null;
   const pw = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true } });
   try {
