@@ -152,6 +152,7 @@ handle('totp-aus', async (code) => {
   const d = sperrLesen(); delete d.totp; fs.writeFileSync(sperrDatei(), JSON.stringify(d));
   return true;
 });
+handle('jetzt-sperren', async () => { if (!sperreAktiv()) return false; setTimeout(sperren, 50); return true; });
 handle('sperre-setzen', async (an) => { sperrSchreiben({ touchId: !!an }); return !!an; });
 handle('passwort-setzen', async (alt, neu) => {
   if (pwDaten() && !pwPruefen(alt || '')) throw new Error('Das bisherige Passwort stimmt nicht.');

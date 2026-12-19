@@ -15,6 +15,7 @@ Finanzanalyse verarbeitet sensible Finanzdaten. Sie bleiben auf dem eigenen Rech
 - Windows (und Mac ohne Touch ID): App-Passwort (mind. 9 Zeichen, Groß-/Kleinbuchstaben, Zahl, Sonderzeichen), gespeichert nur als scrypt-Hash in `sperre.json`; gleiche Sperrzeitpunkte, Wartezeit nach Fehlversuchen. Es ist eine Zugangssperre: Die Daten selbst bleiben über das Windows-Konto verschlüsselt.
 - Optional Google Authenticator (TOTP nach RFC 6238, 6 Stellen, 30 s, ±1 Zeitfenster, jeder Code nur einmal) als zusätzlicher Faktor zu Touch ID bzw. App-Passwort. Das Geheimnis liegt per `safeStorage` verschlüsselt in `sperre.json`. Wie die übrige Sperre schützt es die Oberfläche, nicht gegen Schadsoftware unter dem eigenen Konto. Handy verloren: `sperre.json` löschen.
 - iPhone-Web-App: Daten nur im Arbeitsspeicher, Sperre nach 15 Minuten ohne Eingabe oder 5 Minuten im Hintergrund.
+- Knopf „🔒 Sperren“ oben rechts sperrt sofort (Desktop: danach Passwort bzw. Touch ID und, falls eingerichtet, Google-Authenticator-Code; iPhone: Export-Passwort). Ohne eingerichtete Sperre bietet der Knopf die Einrichtung an.
 
 ## Netzwerk
 - Das Programmfenster darf nur lokale Dateien laden (alle anderen Schemata gesperrt), Berechtigungsanfragen werden abgelehnt.

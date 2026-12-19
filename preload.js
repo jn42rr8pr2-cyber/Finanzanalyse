@@ -5,6 +5,7 @@ const ERLAUBT = new Set([
   'entsperren',
   'sperre-status',
   'sperre-setzen',
+  'jetzt-sperren',
   'passwort-setzen',
   'totp-start',
   'totp-bestaetigen',

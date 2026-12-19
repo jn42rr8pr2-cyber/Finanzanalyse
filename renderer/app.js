@@ -527,6 +527,14 @@ function render() {
 
 $('tabs').onclick = (e) => { const t = e.target.dataset.gruppe; if (t) { ui.tab = zuGruppe(t); $('main').scrollTop = 0; render(); } };
 $('btnEinlesen').onclick = () => einlesen(false);
+// Sperrknopf oben rechts: sofort sperren; ohne eingerichtete Sperre zum Einrichten anbieten
+if ($('btnSperren')) $('btnSperren').onclick = async () => {
+  if (await call('jetzt-sperren')) return;
+  const st = await call('sperre-status');
+  const w = await dialog(`<h2>Sperre einrichten</h2><p>Zum Sperren brauchst du ${st.verfuegbar ? 'Touch ID oder ' : ''}ein App-Passwort. Zusätzlich kannst du Google Authenticator als zweiten Faktor nutzen.</p>`, [['Abbrechen', null], ['Google Authenticator …', 'totp'], ['App-Passwort …', 'pw', true]]);
+  if (w === 'pw') return passwortDialog(false);
+  if (w === 'totp') return totpDialog(false);
+};
 $('btnKurse').onclick = () => kurseHolen(false);
 
 let aenderTimer;
