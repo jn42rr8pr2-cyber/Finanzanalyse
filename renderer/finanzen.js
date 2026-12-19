@@ -302,7 +302,37 @@ function renderSteuern() {
       return `<tr><td>${esc(name(o))}</td><td class="num"><input class="num" data-fsa="${esc(o)}" value="${z ? nf2.format(z) : ''}" placeholder="0,00"> €</td><td class="num">${eur(g, true)}</td><td class="num ${z - g < 0 ? 'neg' : ''}">${z ? eur(z - g, true) : '–'}</td><td style="width:120px"><div class="minibar"><i style="width:${z ? Math.min(100, Math.round(g / z * 100)) : 0}%"></i></div></td><td class="num">${frei ? eur(frei / 0.7, true) : '–'}</td></tr>`; }).join('')}
     <tr class="sum"><td>Summe</td><td class="num">${eur(zugeteilt, true)}</td><td class="num">${eur(genutztSumme, true)}</td><td class="num">${eur(zugeteilt - genutztSumme, true)}</td><td></td><td></td></tr></table>
     <p class="small muted">* Kursgewinn aus Aktien-ETFs, den du dieses Jahr noch steuerfrei realisieren kannst (verfügbar ÷ 70 % wegen Teilfreistellung), z. B. durch Verkauf und sofortigen Rückkauf. Das hebt den Einstandskurs an und spart später Steuer.</p>` + steuerEinstellungen(K, false));
+  h += freibetragNutzen(K, genutzt);
   return h;
+}
+
+// Wie viel muss verkauft und zurückgekauft werden, damit der freie Betrag genau ausgeschöpft wird? (FIFO je Depot)
+function freibetragNutzen(K, genutzt) {
+  const st = K.st; const gebuehr = st.gebuehr ?? 1;
+  const zeilen = [];
+  for (const o of K.ordner) {
+    const frei = Math.max(0, (K.fsa[o] || 0) - Math.max(0, genutzt[o] || 0));
+    if (frei < 1) continue;
+    const ps = R.positionen.filter((p) => p.ordner === o && p.isin !== 'BTC' && p.stueck > 1e-6 && (p.lots || []).length && p.kurs > 0);
+    for (const p of ps) {
+      const tf = Analyse.istFonds(Analyse.assetklasse(p.isin, p.name)) ? ((st.tf || {})[p.isin] ?? 0.3) : 0;
+      const opt = { kurs: p.kurs, gebuehr, pauschbetrag: 0, kirchensteuer: st.kirchensteuer || 0, teilfreistellung: tf, krypto: false, heute: R.heute };
+      const basis = (n) => Math.max(0, Kern.verkaufSimulieren(p.lots, n, opt).gewinn * (1 - tf));
+      const max = p.lots.reduce((x, l) => x + l.stueck, 0);
+      if (basis(max) <= 0.5) { zeilen.push({ o, frei, p, keinGewinn: true }); continue; }
+      let lo = 0; let hi = max;
+      if (basis(max) <= frei) lo = hi = max;
+      else for (let i = 0; i < 70; i++) { const m = (lo + hi) / 2; if (basis(m) <= frei) lo = m; else hi = m; }
+      const exakt = Math.floor(lo * 1000) / 1000; const ganz = Math.floor(lo);
+      zeilen.push({ o, frei, p, tf, alles: lo >= max, exakt: Kern.verkaufSimulieren(p.lots, exakt, opt), ganz: ganz > 0 ? Kern.verkaufSimulieren(p.lots, ganz, opt) : null });
+    }
+  }
+  if (!zeilen.length) return karte('Freibetrag ausnutzen', '<p class="muted">Kein freier Betrag in deinen Freistellungsaufträgen, oder noch keine Aufträge eingetragen.</p>');
+  return karte('Freibetrag ausnutzen: verkaufen und sofort zurückkaufen', `<p class="small muted">So viele Anteile musst du verkaufen, damit der Gewinn (nach Teilfreistellung) den noch freien Betrag füllt. Verkauft wird nach FIFO, also die ältesten Anteile zuerst. Kauf die gleiche Stückzahl direkt danach zurück. Kurs: letzter bekannter Kurs, mit ${eur(gebuehr)} Gebühr je Order.</p>
+    <table><tr><th>Depot / Wertpapier</th><th class="num">Frei</th><th class="num">Kurs</th><th class="num">Stück verkaufen</th><th class="num">Erlös</th><th class="num">Gewinn</th><th class="num">nutzt Freibetrag</th><th class="num">ganze Stück</th><th class="num">nutzt Freibetrag</th></tr>
+    ${zeilen.map((z) => z.keinGewinn ? `<tr><td>${esc(K.name(z.o))}<div class="small muted">${esc(z.p.name)}</div></td><td class="num">${eur(z.frei, true)}</td><td class="num">${eur(z.p.kurs)}</td><td colspan="6" class="muted">kein Kursgewinn, Verkauf bringt nichts</td></tr>`
+      : `<tr><td>${esc(K.name(z.o))}<div class="small muted">${esc(z.p.name)}</div></td><td class="num">${eur(z.frei, true)}</td><td class="num">${eur(z.p.kurs)}</td><td class="num"><b>${stk(z.exakt.stueck)}</b>${z.alles ? '<div class="small muted">ganze Position, Gewinn reicht nicht</div>' : ''}</td><td class="num">${eur(z.exakt.erloes, true)}</td><td class="num">${eur(z.exakt.gewinn, true)}</td><td class="num">${eur(z.exakt.gewinn * (1 - z.tf), true)}</td><td class="num">${z.ganz ? stk(z.ganz.stueck) : '–'}</td><td class="num">${z.ganz ? eur(z.ganz.gewinn * (1 - z.tf), true) : '–'}</td></tr>`).join('')}</table>
+    <p class="small muted">Hast du in einem Depot mehrere ETFs, reicht einer davon. Kosten: zwei Order-Gebühren plus die Spanne zwischen Kauf- und Verkaufskurs. Am besten im Dezember, wenn die Ausschüttungen des Jahres schon gebucht sind. Die zurückgekauften Anteile zählen als neueste Anteile mit höherem Einstandskurs, das senkt die Steuer beim späteren Verkauf. Die Vorabpauschale ${K.jahr} im Januar belastet schon den Freibetrag ${K.jahr + 1}, sie stört hier also nicht.</p>`);
 }
 
 // Steuern › Vorabpauschale
