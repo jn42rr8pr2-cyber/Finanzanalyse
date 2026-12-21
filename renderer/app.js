@@ -647,6 +647,7 @@ $('main').addEventListener('change', (e) => {
   if (e.target.id === 'vkNetto') { ui.vkNetto = zahlDe(v) || 0; ui.vkModus = 'netto'; return render(); }
   if (d.steuer) { B.einst.steuer = B.einst.steuer || {}; B.einst.steuer[d.steuer] = d.steuer === 'steuersatz' ? (zahlDe(v) || 0) / 100 : d.steuer === 'kirchensteuer' ? +v : (zahlDe(v) || 0); geaendert(false); return render(); }
   if (e.target.id === 'fsaRest') { B.einst.steuer = { ...(B.einst.steuer || {}), fsaRest: v }; geaendert(false); return render(); }
+  if (d.steueraus) { B.einst.steuer = B.einst.steuer || {}; const a = new Set(B.einst.steuer.ausgeblendet || []); if (v) a.delete(d.steueraus); else a.add(d.steueraus); B.einst.steuer.ausgeblendet = [...a]; geaendert(false); return render(); }
   if (d.steuerp) { B.einst.steuer = B.einst.steuer || {}; B.einst.steuer[d.steuerp] = e.target.type === 'checkbox' ? v : (zahlDe(v) || 0) / 100; geaendert(false); return render(); }
   if (d.steuertf) { B.einst.steuer = B.einst.steuer || {}; B.einst.steuer.tf = { ...(B.einst.steuer.tf || {}), [d.steuertf]: +v }; geaendert(false); return render(); }
   if (d.kana) { ui.kinderAna[d.kana] = v; return render(); }
