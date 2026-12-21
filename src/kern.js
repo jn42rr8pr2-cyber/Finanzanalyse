@@ -906,7 +906,7 @@
     // je Wertpapier über alle Depots
     const wp = {};
     for (const p of fk.positionen) (wp[p.isin] = wp[p.isin] || []).push(p);
-    const wertpapiere = Object.entries(wp).map(([isin, ps]) => ({ isin, name: ps.sort((a, b) => b.name.length - a.name.length)[0].name, ...summiere(ps, heute), stueck: ps.reduce((s, p) => s + p.stueck, 0), kurs: ps[0].kurs, kursDatum: ps[0].kursDatum, kursQuelle: ps[0].kursQuelle, hebel: bestand.hebel.includes(isin), depots: ps.map((p) => konto(p.ordner).name) })).sort((a, b) => b.wert - a.wert);
+    const wertpapiere = Object.entries(wp).map(([isin, ps]) => ({ isin, name: ps.sort((a, b) => b.name.length - a.name.length)[0].name, ...summiere(ps, heute), stueck: ps.reduce((s, p) => s + p.stueck, 0), kurs: ps[0].kurs, kursDatum: ps[0].kursDatum, kursQuelle: ps[0].kursQuelle, hebel: bestand.hebel.includes(isin), depots: ps.map((p) => konto(p.ordner).name), teile: ps.length > 1 ? ps.map((p) => ({ ordner: p.ordner, depot: konto(p.ordner).name, stueck: p.stueck, ...summiere([p], heute) })).sort((a, b) => b.wert - a.wert) : [] })).sort((a, b) => b.wert - a.wert);
     // Kinder
     const fKinder = fifo(kinderTrades, { kursliste: kl, reihe, heute });
     const lk = luecken(bestand);
