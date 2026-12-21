@@ -114,3 +114,9 @@ body.praesentation input.num, body.praesentation #stand { filter: blur(6px); }
 body.praesentation #btnPraes { background: var(--accent); color: #fff; border-color: var(--accent); }
 
 #sperre { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; text-align: center; background: var(--bg, #fff); }
+
+tr.klapp { cursor: pointer; }
+tr.klapp:hover td { background: var(--hover); }
+tr.klapp .pfeil { display: inline-block; width: 12px; color: var(--muted, #888); }
+tr.teil td { font-size: 12.5px; border-top-color: var(--line-soft); }
+tr.teil td:first-child { color: var(--muted); }
