@@ -229,7 +229,7 @@
       }
       let konto = bestand.konten.find((k) => k.ordner === e.ordner);
       if (!konto && e.ordner) {
-        konto = { ordner: e.ordner, name: e.ordner, typ: e.art === 'karte' ? 'karte' : (e.art === 'konto' && e.bank === 'ING') ? 'giro' : 'depot', inhaber: '', gruppe: e.ordner, auto: true };
+        konto = { ordner: e.ordner, name: e.ordner, typ: e.art === 'karte' ? 'karte' : (e.art === 'konto' && e.bank === 'ING') ? 'giro' : AVD_ORDNER.test(e.ordner) ? 'avd' : 'depot', inhaber: '', gruppe: e.ordner, auto: true };
         bestand.konten.push(konto);
       }
       konto = konto || { typ: 'depot', name: e.ordner };
@@ -611,6 +611,10 @@
     return { positionen: out.sort((a, b) => b.wert - a.wert), verkaeufe, hinweise };
   }
   const rangTyp = (t) => ({ einlieferung: 0, kauf: 1, dividende: 2, vorabpauschale: 3, entgelt: 4, verkauf: 5, auslieferung: 6 }[t] ?? 9);
+
+  // Altersvorsorgedepot: zählt zum Vermögen, ist in der Ansparphase aber steuerfrei
+  const AVD_ORDNER = /(^|[^a-zäöü])avd([^a-zäöü]|$)|altersvorsorge/i;
+  const istAvd = (bestand, ordner) => (bestand.konten.find((k) => k.ordner === ordner) || {}).typ === 'avd';
 
   function summiere(positionen, heute = heuteIso()) {
     const s = { wert: 0, einstand: 0, kaeufe: 0, verkaeufe: 0, nettoInvestiert: 0, dividenden: 0, dividendenAusgezahlt: 0, realisiert: 0, gebuehren: 0, steuern: 0, kursgewinn: 0, gesamtgewinn: 0 };
@@ -996,7 +1000,7 @@
     };
     const kindIdx = new Map(trades.map((t) => [t, kindVon(t)]));
     const kinderTrades = trades.filter((t) => kindIdx.get(t) >= 0 || konto(t.ordner).typ === 'kinder');
-    const depotTrades = trades.filter((t) => konto(t.ordner).typ === 'depot' && !(kindIdx.get(t) >= 0));
+    const depotTrades = trades.filter((t) => ['depot', 'avd'].includes(konto(t.ordner).typ) && !(kindIdx.get(t) >= 0));
     const fk = fifo(depotTrades, { kursliste: kl, reihe, heute, einstandManuell: bestand.manuell.einstand });
     const depots = {};
     for (const p of fk.positionen) { const g = konto(p.ordner).gruppe || p.ordner; (depots[g] = depots[g] || []).push(p); }
@@ -1040,5 +1044,5 @@
     };
   }
 
-  return { mitSplits, splitVerdacht, uebertraege, neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION, kontostaende, fsaAusDokumenten };
+  return { istAvd, mitSplits, splitVerdacht, uebertraege, neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION, kontostaende, fsaAusDokumenten };
 });

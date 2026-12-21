@@ -144,3 +144,12 @@ test('Automatische Sicherung: eine Datei pro Tag, alte weg, fremde Dateien bleib
     assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, S.vorhandene(dir).pop()), 'utf8')).daten, 'neu');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('Altersvorsorgedepot: am Ordnernamen erkannt, zählt zum Depot', () => {
+  const b = K.neuerBestand();
+  const kauf = (o) => ({ ...datei(o, [T({ ordner: o, typ: 'kauf', datum: '2027-01-04', stueck: 10, betrag: -1000 })]), ordner: o, bank: 'Scalable Capital' });
+  K.uebernehme(b, [kauf('Scalable AVD'), kauf('Altersvorsorgedepot'), kauf('Scalable')]);
+  assert.deepStrictEqual(['Scalable AVD', 'Altersvorsorgedepot', 'Scalable'].map((o) => K.istAvd(b, o)), [true, true, false]);
+  const R = K.berechne(b, '2027-01-31');
+  assert.strictEqual(R.depotTrades.length, 3); nah(R.gesamt.einstand, 3000);
+});
