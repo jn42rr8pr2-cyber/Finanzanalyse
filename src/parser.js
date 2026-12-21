@@ -560,6 +560,9 @@ function analysiere(seiten, dateiname = '') {
     const datum = dm ? isoAus(dm[1]) : (erg.trades[0] && erg.trades[0].datum) || null;
     if (datum) erg.fsa = fRest ? { datum, rest: zahl(fRest[1]) } : { datum, rest: zahl(fTr[3]), eingereicht: zahl(fTr[1]) };
   }
+  // Ordernummer: unterscheidet zwei gleiche Käufe am selben Tag von einer doppelt abgelegten Abrechnung
+  const ref = text.match(/\b(?:Ordernummer|Auftragsnummer|Order-?Nr\.?)\s*:?\s*([A-Z0-9][A-Z0-9-]{4,})/i) || text.match(/\bORDER\s+([0-9a-f]{4,}(?:-[0-9a-f]{4,})+)\b/);
+  if (f.art === 'wertpapier' && ref && /\d/.test(ref[1]) && erg.trades.length === 1) erg.trades[0].ref = ref[1];
   for (const t of erg.trades) {
     if (!t.isin) erg.hinweise.push('ISIN fehlt.');
     if (t.betrag == null) erg.hinweise.push('Betrag fehlt.');

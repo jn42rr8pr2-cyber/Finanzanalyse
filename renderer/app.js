@@ -56,15 +56,15 @@ async function einlesen(alles = false) {
   try {
     const r = await call('ordner-einlesen', B.ordner, Kern.bekannteDateien(B), alles);
     const bericht = Kern.uebernehme(B, r.ergebnisse);
-    B.leserVersion = Kern.LESER_VERSION;
     await speichern();
     neuRechnen();
     ui.tab = 'pruefung';
     render();
-    toast(r.ergebnisse.length ? `${bericht.neu.length} neue Dokumente, ${bericht.buchungen} Buchungen, ${bericht.trades} Wertpapier-Buchungen.` : 'Keine neuen Unterlagen.');
+    toast(r.ergebnisse.length ? `${bericht.neu.length} neue Dokumente${bericht.neuGelesen.length ? `, ${bericht.neuGelesen.length} neu ausgewertet` : ''}, ${bericht.buchungen} Buchungen, ${bericht.trades} Wertpapier-Buchungen.` : 'Keine neuen Unterlagen.');
   } catch (e) { toast('Fehler: ' + e.message); }
   finally { $('btnEinlesen').disabled = false; $('fortschritt').textContent = ''; }
   await autoExport();
+  await autoSicherung();
 }
 window.api.onFortschritt((d) => { $('fortschritt').textContent = d.text || `Lese ${d.i}/${d.n} …`; });
 
@@ -73,6 +73,15 @@ window.api.onFortschritt((d) => { $('fortschritt').textContent = d.text || `Lese
 async function autoExport() {
   try { const pfad = await call('auto-export-schreiben', Tresor.exportInhalt(B)); if (pfad) $('fortschritt').textContent = 'iPhone-Export aktualisiert'; }
   catch (e) { toast('iPhone-Export: ' + e.message); }
+}
+
+// Automatische Sicherung nach dem Einlesen und beim Start, wenn die letzte älter als 7 Tage ist (nur wenn eingerichtet)
+async function autoSicherung(nurWennAlt = false) {
+  try {
+    const st = await call('auto-sicherung-status');
+    if (!st || (nurWennAlt && st.zuletzt && Date.now() - Date.parse(st.zuletzt) < 7 * 864e5)) return;
+    await call('auto-sicherung-schreiben', B);
+  } catch (e) { toast('Automatische Sicherung: ' + e.message); }
 }
 
 async function kurseHolen(still = false) {
@@ -94,6 +103,10 @@ async function kurseHolen(still = false) {
   await autoExport();
 }
 
+const veraltet = () => Object.values(B.dateien).filter((d) => d.pfad && d.leser !== Kern.LESER_VERSION).length;
+const splitText = (f) => (f >= 1 ? `${zahlKurz(f)}:1` : `1:${zahlKurz(1 / f)}`);
+const zahlKurz = (x) => String(Math.round(x * 1000) / 1000).replace('.', ',');
+
 // ======================================================================
 // Prüfbericht
 // ======================================================================
@@ -107,10 +120,13 @@ function renderPruefung() {
   }
   let h = '';
   if (p) {
-    h += `<div class="kpis">${kpi('Neue Dokumente', p.neu.length)}${kpi('Neue Buchungen', p.buchungen)}${kpi('Wertpapier-Buchungen', p.trades)}${kpi('Näherungen ersetzt', p.naeherungErsetzt)}${kpi('Duplikate ignoriert', p.duplikate.length)}${kpi('Korrekturen', p.ersetzt.length)}</div>`;
+    h += `<div class="kpis">${kpi('Neue Dokumente', p.neu.length, (p.neuGelesen || []).length ? `${p.neuGelesen.length} neu ausgewertet` : '')}${kpi('Neue Buchungen', p.buchungen)}${kpi('Wertpapier-Buchungen', p.trades)}${kpi('Näherungen ersetzt', p.naeherungErsetzt)}${kpi('Duplikate ignoriert', p.duplikate.length)}${kpi('Korrekturen', p.ersetzt.length)}</div>`;
     const liste = (t, xs) => (xs.length ? `<p><b>${t}:</b> ${xs.slice(0, 12).map(esc).join(', ')}${xs.length > 12 ? ` und ${xs.length - 12} weitere` : ''}</p>` : '');
-    h += karte(`Letzter Import (${new Date(p.zeit).toLocaleString('de-DE')})`, liste('Ersetzt durch Korrektur', p.ersetzt) + liste('Duplikate', p.duplikate) + liste('Nicht erkannt', p.fehler) + liste('Ohne Buchungen übersprungen', p.uebersprungen) || '<p class="muted">Keine Auffälligkeiten.</p>');
+    h += karte(`Letzter Import (${new Date(p.zeit).toLocaleString('de-DE')})`, liste('Gleicher Kauf oder Verkauf am selben Tag nur einmal gezählt, bitte prüfen', p.moeglichDoppelt || []) + liste('Ersetzt durch Korrektur', p.ersetzt) + liste('Duplikate', p.duplikate) + liste('Nicht erkannt', p.fehler) + liste('Ohne Buchungen übersprungen', p.uebersprungen) || '<p class="muted">Keine Auffälligkeiten.</p>');
   }
+  if (veraltet()) h += `<div class="hinweis">Das Einlesen wurde verbessert. Einmal auf „Neue Unterlagen einlesen“ klicken, dann werden ${veraltet()} vorhandene Dateien neu ausgewertet. Eigene Kategorien und Einstände bleiben.</div>`;
+  if (R.splitVerdacht.length) h += karte('Möglicher Aktiensplit', `<p class="small muted">Der Kurs ist von einem Handelstag zum nächsten um einen glatten Faktor gesprungen. War es ein Split, rechnet das Programm ältere Stückzahlen und Kurse um.</p>
+    ${R.splitVerdacht.map((s, i) => `<div class="hinweis">${esc(s.name)} am ${dat(s.datum)}: ${eur(s.von)} auf ${eur(s.auf)} (${splitText(s.faktor)}) <button class="mini" data-splitja="${i}">Split übernehmen</button> <button class="mini" data-splitnein="${i}">kein Split</button></div>`).join('')}`);
   // Abgleich
   const ab = R.abgleich;
   h += karte('Bestand gegen Depotauszug', ab.length ? `<div class="tablewrap"><table><tr><th>Depot</th><th>Wertpapier</th><th>Stichtag</th><th class="num">Auszug</th><th class="num">berechnet</th><th class="num">Differenz</th><th></th></tr>
@@ -196,15 +212,24 @@ function renderLook() {
 // ======================================================================
 // Verkaufsrechner
 // ======================================================================
+// Noch freier Sparer-Pauschbetrag für einen Verkauf in diesem Depot: Auftrag minus genutzt, ohne Aufträge der freie Rest insgesamt
+function freiFuerVerkauf(p) {
+  if (p.isin === 'BTC') return 0;
+  if (p.gruppe !== 'Depot') return 1000; // Kinder haben einen eigenen Pauschbetrag
+  const K = steuerKontext();
+  if (K.ausgeblendet.has(p.ordner)) return K.fsa[p.ordner] || 1000;
+  if (Object.values(K.fsa).some((x) => x > 0)) return Math.max(0, (K.fsa[p.ordner] || 0) - Math.max(0, K.genutzt[p.ordner] || 0));
+  return Math.max(0, K.freibetrag - K.ordner.reduce((s, o) => s + Math.max(0, K.genutzt[o] || 0), 0));
+}
 function steuerOpt(p) {
   const st = B.einst.steuer || {};
   const krypto = p.isin === 'BTC';
   return {
     kurs: ui.vkKurs != null ? ui.vkKurs : p.kurs,
     gebuehr: st.gebuehr ?? 1,
-    pauschbetrag: st.pauschbetrag ?? 2000,
+    pauschbetrag: ui.vkFrei != null ? ui.vkFrei : freiFuerVerkauf(p),
     kirchensteuer: st.kirchensteuer ?? 0,
-    teilfreistellung: krypto ? 0 : ((st.tf || {})[p.isin] ?? 0.3),
+    teilfreistellung: krypto ? 0 : ((st.tf || {})[p.isin] ?? Analyse.tfStandard(p.isin, p.name)),
     krypto, steuersatz: st.steuersatz ?? 0.42,
   };
 }
@@ -227,7 +252,7 @@ function renderVerkauf() {
     <label><input type="radio" name="vkModus" value="netto" ${ui.vkModus === 'netto' ? 'checked' : ''}> Gewünschter Nettobetrag <input class="num" id="vkNetto" value="${ui.vkNetto ? nf2.format(ui.vkNetto) : ''}" placeholder="z. B. 5.000"> €</label>
   </div>
   <details class="small" style="margin-top:8px"><summary>Steuer-Einstellungen</summary><div class="formgrid">
-    <label>Verbleibender Sparer-Pauschbetrag <input class="num" data-steuer="pauschbetrag" value="${nf2.format(o.pauschbetrag)}"> € <span class="muted">(Ehepaar 2.000 €, Einzelperson 1.000 €)</span></label>
+    <label>Verbleibender Sparer-Pauschbetrag <input class="num" id="vkFrei" value="${nf2.format(o.pauschbetrag)}"> € <span class="muted">(${ui.vkFrei != null ? 'von Hand, leeren = automatisch' : p.gruppe === 'Depot' ? 'Freistellungsauftrag dieses Depots minus schon genutzt, siehe Steuern' : 'Kind: eigener Pauschbetrag von 1.000 €'})</span></label>
     <label>Kirchensteuer <select data-steuer="kirchensteuer">${[[0, 'keine'], [8, '8 % (BY, BW)'], [9, '9 %']].map(([v, t]) => `<option value="${v}"${+o.kirchensteuer === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
     <label>Teilfreistellung für dieses Wertpapier <select data-steuertf="${esc(p.isin)}"${o.krypto ? ' disabled' : ''}>${[[0.3, '30 % (Aktien-ETF)'], [0.15, '15 % (Mischfonds)'], [0, '0 %']].map(([v, t]) => `<option value="${v}"${o.teilfreistellung === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
     <label>Ordergebühr <input class="num" data-steuer="gebuehr" value="${nf2.format(o.gebuehr)}"> €</label>
@@ -283,11 +308,11 @@ function renderDepot() {
   h += karte('Dividendenkalender', `<div id="chDivKal"></div>
     ${dk.vorschau.length ? `<h3 style="margin-top:12px">Erwartet in den nächsten 12 Monaten: ${eur(dk.summeVorschau, true)}</h3><table><tr><th>Zahltag (erwartet)</th><th>Wertpapier</th><th class="num">Betrag</th><th>Grundlage</th></tr>${dk.vorschau.map((v) => `<tr><td>${dat(v.datum)}</td><td>${esc(v.name)}<div class="small muted">${esc(v.isin)}</div></td><td class="num">${eur(v.betrag)}</td><td class="small muted">${esc(v.wie)}</td></tr>`).join('')}</table>` : '<p class="muted">Noch keine Vorschau – dafür braucht es Ausschüttungen aus den letzten 15 Monaten.</p>'}
     ${methode('Vorschau: Termine aus der Dividenden-Historie von EODHD (wöchentlich aktualisiert, mit Schlüssel), sonst aus den eigenen Ausschüttungen des Vorjahres. Betrag = Vorjahresbetrag je Anteil × heutiger Bestand. Tatsächliche Ausschüttungen können abweichen.')}`);
-  h += karte('Verkäufe mit realisiertem Gewinn', R.verkaeufe.length ? `<table><tr><th>Datum</th><th>Depot</th><th>Wertpapier</th><th class="num">Stück</th><th class="num">Erlös</th><th class="num">Einstand (FIFO)</th><th class="num">Gewinn</th></tr>${R.verkaeufe.map((v) => `<tr><td>${dat(v.datum)}</td><td>${esc(v.ordner)}</td><td>${esc(v.name)}</td><td class="num">${stk(v.stueck)}</td><td class="num">${eur(v.erloes)}</td><td class="num">${eur(v.einstand)}</td><td class="num ${vz(v.gewinn)}">${eur(v.gewinn)}</td></tr>`).join('')}</table>` : '<p class="muted">Keine Verkäufe.</p>');
+  h += karte('Verkäufe mit realisiertem Gewinn', R.verkaeufe.length ? `<table><tr><th>Datum</th><th>Depot</th><th>Wertpapier</th><th class="num">Stück</th><th class="num">Erlös</th><th class="num">Einstand (FIFO)</th><th class="num">Steuer</th><th class="num">Gewinn vor Steuer</th></tr>${R.verkaeufe.map((v) => `<tr><td>${dat(v.datum)}</td><td>${esc(v.ordner)}</td><td>${esc(v.name)}</td><td class="num">${stk(v.stueck)}</td><td class="num">${eur(v.erloes)}</td><td class="num">${eur(v.einstand)}</td><td class="num">${v.steuern ? eur(v.steuern) : ''}</td><td class="num ${vz(v.gewinn)}">${eur(v.gewinn)}</td></tr>`).join('')}</table>` : '<p class="muted">Keine Verkäufe.</p>');
   h += karte('Methodennotiz', `<ul class="small">
     <li><b>Bestand und Einstand</b> nach FIFO je Depot und Wertpapier; Gebühren sind im Einstand enthalten. Depotentgelte per Anteilsverkauf (VL) mindern den realisierten Gewinn.</li>
     <li><b>Netto investiert</b> = Käufe − Verkäufe, ohne wieder angelegte Ausschüttungen. Einlieferungen zählen mit ihrem Einstand aus dem abgebenden Depot.</li>
-    <li><b>Gesamtgewinn</b> = Wert − netto investiert + ausgezahlte Dividenden (= Kursgewinn + realisierte Gewinne + Dividenden).</li>
+    <li><b>Gesamtgewinn</b> = Wert − netto investiert + ausgezahlte Dividenden (= Kursgewinn + realisierte Gewinne + Dividenden − Steuern auf Verkäufe). Realisierte Gewinne sind vor Steuer.</li>
     <li><b>IZF</b> (XIRR) aus allen Käufen, Verkäufen, Dividenden und dem heutigen Wert.</li>
     <li><b>Zusammenfassen</b>: Depots mit gleichem „Zusammenfassen als“ (Einstellungen) erscheinen gemeinsam; die Buchungen bleiben getrennt gespeichert.</li></ul>`);
   setTimeout(() => {
@@ -455,9 +480,13 @@ function renderWp() {
   let h = `<div class="toolbar"><input id="wpFilter" placeholder="Filter (Depot, Name, ISIN, Art) …" value="${esc(ui.wpFilter)}" style="width:280px"><span class="spacer"></span><span>${xs.length} Buchungen</span></div>`;
   h += `<div class="card"><div class="tablewrap"><table><tr><th>Datum</th><th>Depot</th><th>Art</th><th>Wertpapier</th><th class="num">Stück</th><th class="num">Kurs</th><th class="num">Betrag</th><th class="num">Gebühr</th><th>Flags</th><th>Quelle</th></tr>
     ${xs.slice(0, 800).map((x) => `<tr><td>${dat(x.datum)}</td><td class="small">${esc(x.ordner)}</td><td>${esc(x.typ)}</td><td class="small">${esc(x.name)}<div class="muted">${esc(x.isin)}</div></td><td class="num">${stk(x.stueck)}</td><td class="num">${x.kurs ? eur(x.kurs) : ''}</td><td class="num ${vz(x.betrag)}">${eur(x.betrag)}</td><td class="num">${x.gebuehren ? eur(x.gebuehren) : ''}</td>
-      <td class="small">${[x.wiederanlage && 'Wiederanlage', x.naeherung && !x.angeglichen && 'Näherung', x.angeglichen && 'an Depotauszug angeglichen', x.sparplan && 'Sparplan'].filter(Boolean).map((f) => `<span class="badge">${f}</span>`).join(' ')}
+      <td class="small">${[x.wiederanlage && 'Wiederanlage', x.naeherung && !x.angeglichen && 'Näherung', x.angeglichen && 'an Depotauszug angeglichen', x.sparplan && 'Sparplan', x.split && 'Split umgerechnet'].filter(Boolean).map((f) => `<span class="badge">${f}</span>`).join(' ')}
       ${x.typ === 'einlieferung' ? `<div>Einstand: <input class="num" data-einstand="${x.id}" value="${B.manuell.einstand[x.id] != null ? nf2.format(B.manuell.einstand[x.id]) : ''}" placeholder="aus Pool"></div>` : ''}</td>
       <td class="small"><button class="link" data-oeffnen="${esc((B.dateien[x.datei] || {}).pfad)}" title="${esc(quelleDatei(x.datei))}">${esc(quelleDatei(x.datei).slice(0, 28))}</button></td></tr>`).join('')}</table></div></div>`;
+  const namen = Object.fromEntries(R.trades.map((x) => [x.isin, x.name || x.isin]));
+  h += karte('Aktiensplits', `<p class="small muted">Buchungen und Kurse vor dem Split werden auf heutige Anteile umgerechnet. Aus 10 Anteilen werden bei 4:1 also 40, der gezahlte Betrag bleibt gleich.</p>
+    <table><tr><th>Wertpapier</th><th>Erster Tag nach dem Split</th><th>Verhältnis</th><th></th></tr>${(B.manuell.splits || []).map((s, i) => `<tr><td>${esc(namen[s.isin] || s.isin)}<div class="small muted">${esc(s.isin)}</div></td><td>${dat(s.datum)}</td><td>${s.faktor === 1 ? 'kein Split' : splitText(s.faktor)}</td><td><button class="mini" data-splitweg="${i}">✕</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Keine Splits eingetragen.</td></tr>'}</table>
+    <p><button id="splitNeu">Split eintragen …</button></p>`);
   h += karte('Kurse von Hand', `<p class="small muted">Für Wertpapiere ohne aktuellen Kurs aus den Unterlagen (z. B. Bitcoin). Der neueste Kurs gewinnt.</p><table><tr><th>ISIN</th><th>Name</th><th class="num">Kurs (€)</th><th>Datum</th></tr>
     ${R.wertpapiere.concat(R.kinder.flatMap((k) => k.positionen.map((p) => ({ isin: p.isin, name: p.name })))).filter((w, i, a) => a.findIndex((z) => z.isin === w.isin) === i).map((w) => `<tr><td>${esc(w.isin)}</td><td>${esc(w.name)}</td><td class="num"><input class="num" data-kurs="${esc(w.isin)}" value="${B.kurse[w.isin] ? nf2.format(B.kurse[w.isin].kurs) : ''}"></td><td><input type="date" data-kursdatum="${esc(w.isin)}" value="${B.kurse[w.isin] ? B.kurse[w.isin].datum : new Date().toISOString().slice(0, 10)}"></td></tr>`).join('')}</table>`);
   return h;
@@ -504,7 +533,7 @@ function renderEinst() {
     ${Object.keys(syms).length ? `<table class="katliste"><tr><th>ISIN</th><th>Kürzel bei EODHD</th></tr>${Object.entries(syms).map(([i, v]) => `<tr><td>${esc(i)}</td><td><input data-sym="${esc(i)}" value="${esc(v)}"></td></tr>`).join('')}</table><p class="small muted">Kürzel ändern, z. B. EUNL.XETRA statt EUNL.F. Leeren = neu suchen.</p>` : ''}`);
   h += karte('Hebel-ETFs', `<p><input id="hebel" value="${esc(B.hebel.join(', '))}" style="width:400px"> <span class="small muted">ISINs, die als Hebel-ETF markiert werden</span></p>`);
   h += karte('Daten', `<p>Alle Daten liegen nur auf diesem Rechner. Ins Internet geht das Programm nur für Kurse (siehe oben).</p>
-    <p><span id="touchZeile"></span><button id="iphoneExport" class="primary">Für iPhone exportieren …</button> <span id="autoStatus" class="small muted"></span> <button id="sichern">Sicherung speichern …</button> <button id="laden">Sicherung laden …</button> <button id="datenordner">Datenordner zeigen</button> <button id="zuruecksetzen">Eingelesene Daten löschen …</button></p>`);
+    <p><span id="touchZeile"></span><button id="iphoneExport" class="primary">Für iPhone exportieren …</button> <span id="autoStatus" class="small muted"></span> <span id="sichStatus" class="small muted"></span> <button id="sichAuto">Automatisch sichern …</button> <button id="sichern">Sicherung speichern …</button> <button id="laden">Sicherung laden …</button> <button id="datenordner">Datenordner zeigen</button> <button id="zuruecksetzen">Eingelesene Daten löschen …</button></p>`);
   return h;
 }
 
@@ -521,6 +550,7 @@ function render() {
   $('main').scrollTop = scroll;
   if ($('touchZeile')) call('sperre-status').then((t) => { if (t && $('touchZeile')) $('touchZeile').innerHTML = (t.verfuegbar ? `<label style="display:block;margin-bottom:8px"><input type="checkbox" id="touchAn" ${t.an ? 'checked' : ''}> Beim Start und nach dem Sperren des Macs mit Touch ID entsperren</label>` : '') + (t.verfuegbar && t.an ? '' : `<p style="margin:0 0 8px">App-Passwort: <b>${t.passwort ? 'aktiv' : 'aus'}</b> <button id="pwSetzen">${t.passwort ? 'Ändern …' : 'Festlegen …'}</button></p>`) + `<p style="margin:0 0 8px">Google Authenticator: <b>${t.totp ? 'aktiv' : 'aus'}</b> <button id="totpSetzen">${t.totp ? 'Abschalten …' : 'Einrichten …'}</button></p>`; }).catch(() => {});
   if ($('autoStatus')) call('auto-export-status').then((a) => { if ($('autoStatus')) $('autoStatus').innerHTML = a ? `Automatisch aktualisiert: ${esc(a.pfad)} · <button class="link" id="autoAus">ausschalten</button>` : ''; }).catch(() => {});
+  if ($('sichStatus')) call('auto-sicherung-status').then((a) => { if (a && $('sichStatus')) $('sichStatus').innerHTML = `Sicherung automatisch in ${esc(a.ordner)}${a.zuletzt ? ', zuletzt ' + new Date(a.zuletzt).toLocaleDateString('de-DE') : ''} · <button class="link" id="sichAus">ausschalten</button>`; }).catch(() => {});
   const n = Object.keys(B.dateien).length;
   $('stand').textContent = n ? `${n} Dokumente · ${B.buchungen.length} Buchungen · ${B.trades.length} Wertpapier-Buchungen` : '';
 }
@@ -604,6 +634,33 @@ $('main').addEventListener('click', async (e) => {
   }
   if (e.target.id === 'totpSetzen') { const t = await call('sperre-status'); return totpDialog(t.totp); }
   if (e.target.id === 'pwSetzen') { const t = await call('sperre-status'); return passwortDialog(t.passwort); }
+  if (d.splitja || d.splitnein) {
+    const s = R.splitVerdacht[+(d.splitja || d.splitnein)];
+    B.manuell.splits = [...(B.manuell.splits || []), { isin: s.isin, datum: s.datum, faktor: d.splitja ? s.faktor : 1 }];
+    geaendert(); return render();
+  }
+  if (d.splitweg) { B.manuell.splits.splice(+d.splitweg, 1); geaendert(); return render(); }
+  if (e.target.id === 'splitNeu') {
+    const wps = [...new Map(R.trades.filter((x) => x.isin && x.isin !== 'BTC').map((x) => [x.isin, x.name || x.isin]))].sort((a, b) => a[1].localeCompare(b[1]));
+    const f = await dialog(`<h2>Aktiensplit eintragen</h2><p><label>Wertpapier <select name="isin">${wps.map(([i, n]) => `<option value="${esc(i)}">${esc(n)} (${esc(i)})</option>`).join('')}</select></label></p>
+      <p><label>Erster Handelstag nach dem Split <input type="date" name="datum"></label></p>
+      <p>Aus <input class="num" name="alt" value="1" style="width:60px"> alten werden <input class="num" name="neu" placeholder="z. B. 4" style="width:60px"> neue Anteile</p>`, [['Abbrechen', null], ['Eintragen', 'form', true]]);
+    if (!f) return;
+    const faktor = zahlDe(f.neu) / zahlDe(f.alt);
+    if (!f.isin || !f.datum || !(faktor > 0) || !Number.isFinite(faktor) || faktor === 1) return toast('Bitte Datum und Verhältnis angeben.');
+    B.manuell.splits = [...(B.manuell.splits || []), { isin: f.isin, datum: f.datum, faktor }];
+    geaendert(); return render();
+  }
+  if (e.target.id === 'sichAus') { await call('auto-sicherung-aus'); render(); toast('Automatische Sicherung ausgeschaltet. Vorhandene Dateien bleiben liegen.'); return; }
+  if (e.target.id === 'sichAuto') {
+    const f = await dialog(`<h2>Automatisch sichern</h2><p class="small">Nach jedem Einlesen und sonst einmal pro Woche wird eine verschlüsselte Sicherung geschrieben, die letzten 8 bleiben liegen. Wähle im nächsten Schritt einen Ordner, am besten in iCloud Drive. <b>Notiere das Passwort:</b> Auf einem neuen Rechner brauchst du es zum Wiederherstellen.</p>
+      <p><label>Passwort <input type="password" name="pw1" autocomplete="new-password"></label></p><p><label>Wiederholen <input type="password" name="pw2" autocomplete="new-password"></label></p>`, [['Abbrechen', null], ['Ordner wählen …', 'form', true]]);
+    if (!f) return;
+    if (f.pw1 !== f.pw2) return toast('Die Passwörter stimmen nicht überein.');
+    if ((f.pw1 || '').length < Tresor.MIN_LAENGE) return toast(`Bitte mindestens ${Tresor.MIN_LAENGE} Zeichen verwenden, am besten eine Passphrase aus mehreren Wörtern.`);
+    try { if (await call('auto-sicherung-einrichten', f.pw1)) { const pf = await call('auto-sicherung-schreiben', B); render(); toast('Gesichert: ' + pf); } } catch (err) { toast(err.message); }
+    return;
+  }
   if (e.target.id === 'autoAus') { await call('auto-export-aus'); render(); toast('Automatischer iPhone-Export ausgeschaltet.'); return; }
   if (e.target.id === 'sichern') {
     const f = await dialog(`<h2>Sicherung speichern</h2><p class="small">Die Sicherung enthält alle Finanzdaten und wird mit diesem Passwort verschlüsselt (AES-256). Ohne Passwort lässt sie sich nicht wiederherstellen.</p>
@@ -642,7 +699,8 @@ $('main').addEventListener('change', (e) => {
   if (e.target.id === 'lookKinder') { ui.lookKinder = v; return render(); }
   if (d.ltdatei) { B.lookthrough = B.lookthrough || {}; B.lookthrough[d.ltdatei] = { ...(B.lookthrough[d.ltdatei] || {}), datei: v }; geaendert(false); return render(); }
   if (d.ltfaktor) { const f = parseFloat(String(v).replace(',', '.')); B.lookthrough = B.lookthrough || {}; B.lookthrough[d.ltfaktor] = { ...(B.lookthrough[d.ltfaktor] || {}), faktor: f > 0 ? f : undefined }; geaendert(false); return render(); }
-  if (e.target.id === 'vkPos') { ui.vkPos = v; ui.vkKurs = null; return render(); }
+  if (e.target.id === 'vkFrei') { const x = zahlDe(v); ui.vkFrei = Number.isFinite(x) ? Math.max(0, x) : null; return render(); }
+  if (e.target.id === 'vkPos') { ui.vkPos = v; ui.vkKurs = null; ui.vkFrei = null; return render(); }
   if (e.target.name === 'vkModus') { ui.vkModus = v; return render(); }
   if (e.target.id === 'vkKurs') { const k = zahlDe(v); ui.vkKurs = k > 0 ? k : null; return render(); }
   if (e.target.id === 'vkStueck') { ui.vkStueck = zahlDe(v) || 0; ui.vkModus = 'stueck'; return render(); }
@@ -685,6 +743,9 @@ window.addEventListener('resize', () => { clearTimeout(render.t); render.t = set
 
 function migriere(d) {
   const n = Kern.neuerBestand();
+  // Früher schrieb der Verkaufsrechner den freien Rest in den Pauschbetrag des Jahres
+  const st = (d.einst || {}).steuer;
+  if (st && st.pauschbetrag != null && ![1000, 2000].includes(st.pauschbetrag)) delete st.pauschbetrag;
   return { ...n, ...d, manuell: { ...n.manuell, ...(d.manuell || {}) }, einst: { ...n.einst, ...(d.einst || {}), symbole: { ...((d.einst || {}).symbole || {}) } } };
 }
 
@@ -769,7 +830,8 @@ async function passwortDialog(vorhanden) {
   finanzenInit();
   if (!Object.keys(B.dateien).length) ui.tab = 'pruefung';
   render();
-  if (B.trades.length) kurseHolen(true);
+  if (veraltet()) toast('Das Einlesen wurde verbessert. Bitte einmal „Neue Unterlagen einlesen“ klicken.');
+  if (B.trades.length) kurseHolen(true).then(() => autoSicherung(true));
   // Ohne Touch ID und ohne Passwort einmalig ein App-Passwort anbieten
   const sp = await call('sperre-status').catch(() => null);
   if (sp && !sp.touch && !sp.passwort && !localStorage.getItem('fa-pw-angeboten')) { localStorage.setItem('fa-pw-angeboten', '1'); passwortDialog(false); }

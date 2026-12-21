@@ -74,7 +74,7 @@ function renderUebersicht() {
       <tr><td>IZF</td><td></td><td class="num ${vz(k.izf)}">${pct(k.izf)} <span class="muted small">p. a.</span></td></tr>
       <tr><td>Inflation</td><td></td><td class="num">${pct(k.inflation)}</td></tr>
       <tr><td>Realrendite (IZF)</td><td></td><td class="num ${vz(k.realrendite)}">${pct(k.realrendite)}</td></tr></table>
-      ${methode('Gesamtertrag = Wert am Ende − Wert am Anfang − neu eingezahlt + ausgezahlte Dividenden. Kursgewinn = Gesamtertrag − realisierte Gewinne − Dividenden. TWROR verkettet die Tagesrenditen und blendet Ein- und Auszahlungen aus; IZF berücksichtigt den Zeitpunkt jeder Zahlung. Realrendite = (1 + IZF) / (1 + Inflation) − 1. Ohne Kinder-Depots.')}`)}
+      ${methode('Gesamtertrag = Wert am Ende − Wert am Anfang − neu eingezahlt + Dividenden, soweit nicht wieder angelegt. Kursgewinn = Gesamtertrag − realisierte Gewinne − Dividenden + Steuern auf Verkäufe (realisierte Gewinne sind vor Steuer). TWROR verkettet die Tagesrenditen und blendet Ein- und Auszahlungen aus; IZF berücksichtigt den Zeitpunkt jeder Zahlung. Realrendite = (1 + IZF) / (1 + Inflation) − 1. Ohne Kinder-Depots.')}`)}
   </div>`;
   // Top / Flop
   const tf = Analyse.topFlop(pos, R.reihe, ui.tfTag ? Analyse.plusTage(R.heute, -1) : k.von, R.heute);
@@ -406,7 +406,7 @@ function renderSteuerPlanung() {
   const div = Analyse.dividenden(K.trades, R.dividendenKalender, R.gesamt.wert, R.heute);
   // erwartete Ausschüttungen je Depot: Vorschau des Folgejahres, sonst letzte 12 Monate
   const vor = Analyse.plusTage(R.heute, -365); const aus = {};
-  for (const t of K.trades) if (t.typ === 'dividende' && t.datum > vor) aus[t.ordner] = (aus[t.ordner] || 0) + (t.betrag || 0) * (Analyse.istFonds(Analyse.assetklasse(t.isin, t.name)) ? 1 - ((st.tf || {})[t.isin] ?? 0.3) : 1);
+  for (const t of K.trades) if (t.typ === 'dividende' && t.datum > vor) aus[t.ordner] = (aus[t.ordner] || 0) + Analyse.brutto(t) * (Analyse.istFonds(Analyse.assetklasse(t.isin, t.name)) ? 1 - ((st.tf || {})[t.isin] ?? 0.3) : 1);
   const ordner = [...new Set([...K.ordner, ...prog.depots.map((d) => d.ordner)])];
   const zeilen = ordner.map((o) => {
     const vpJ = (vp.depots.find((d) => d.ordner === o) || {}).steuerpflichtig || 0;

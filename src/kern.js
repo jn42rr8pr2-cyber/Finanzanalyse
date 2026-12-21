@@ -108,7 +108,7 @@
       einst: { online: true, eodhdKey: '', symbole: {} },
       holdings: {},     // hash -> {datei, isins, stand, positionen:[{name, gewicht, land, sektor, isin}]}
       lookthrough: {},  // ETF-ISIN -> {datei: hash, faktor}
-      manuell: { kategorie: {}, einstand: {} }, // Buchungs-ID -> Kategorie; Trade-ID -> Einstand
+      manuell: { kategorie: {}, einstand: {}, splits: [] }, // Buchungs-ID -> Kategorie; Trade-ID -> Einstand; Splits [{isin, datum, faktor}]
       bekannt: {},      // pfad -> {mtime, size, hash}
       protokoll: [],
     };
@@ -140,10 +140,8 @@
     return Object.values(konten).map((k) => { k.verlauf.sort((a, b) => a.datum.localeCompare(b.datum)); const l = k.verlauf[k.verlauf.length - 1]; return { ...k, saldo: l.saldo, datum: l.datum }; }).sort((a, b) => b.saldo - a.saldo);
   }
 
-  // Leser-Version: bei Änderung der Holdings-Erkennung erhöhen
-  const LESER_VERSION = 5;
-  // Bekannte Dateien, die nicht erneut gelesen werden müssen: ohne früher nicht erkannte
-  // und – nach einem Update des Lesers – ohne Holdings-Dateien
+  // Leser-Version: bei Änderungen am Einlesen erhöhen, dann werden alle Unterlagen einmal neu gelesen
+  const LESER_VERSION = 6;
   // Letzter Stand des Freistellungsauftrags je Depot im Jahr laut Abrechnungen
   function fsaAusDokumenten(bestand, jahr) {
     const out = {};
@@ -154,36 +152,60 @@
     }
     return out;
   }
+  // Bekannte Dateien, die nicht erneut gelesen werden müssen: ohne nicht erkannte Dateien
+  // und ohne Dateien, die noch mit einer älteren Leser-Version eingelesen wurden
   function bekannteDateien(bestand) {
     const raus = new Set();
-    for (const d of Object.values(bestand.dateien || {})) {
-      if (!d.pfad) continue;
-      if (d.art === 'fehler' || d.art === 'unbekannt') raus.add(d.pfad);
-      if (bestand.leserVersion !== LESER_VERSION && (d.art === 'holdings' || /[\\/]holdings[\\/]/i.test(d.pfad))) raus.add(d.pfad);
-      // Kontostände werden seit Leser 4 gespeichert: Kontoauszüge einmal neu lesen
-      if (d.art === 'konto' && d.endSaldo === undefined) raus.add(d.pfad);
-      // Seit Leser 5: Stand des Freistellungsauftrags aus Abrechnungen (ING, Trade Republic)
-      if (d.art !== 'konto' && d.fsa === undefined && /ING|Trade Republic/i.test(d.bank || '') && /\.pdf$/i.test(d.pfad)) raus.add(d.pfad);
-    }
+    for (const d of Object.values(bestand.dateien || {})) if (d.pfad && (d.art === 'fehler' || d.art === 'unbekannt' || d.leser !== LESER_VERSION)) raus.add(d.pfad);
     const b = {};
     for (const [p, v] of Object.entries(bestand.bekannt || {})) if (!raus.has(p)) b[p] = v;
     return b;
   }
 
+  // Schon vorhandene Buchung zu t suchen. Jede vorhandene Buchung passt je Datei höchstens einmal (vergeben),
+  // damit zwei gleiche Käufe in einer Datei zwei Käufe bleiben.
+  function findeGleiche(trades, t, vergeben) {
+    let best = null; let bestRang = Infinity;
+    for (const x of trades) {
+      if (x.ordner !== t.ordner || x.isin !== t.isin || x.typ !== t.typ || vergeben.has(x)) continue;
+      const csv = x.quelle !== t.quelle && (x.quelle === 'csv' || t.quelle === 'csv');
+      // CSV-Exporte (Scalable) nennen den Betrag ohne Ordergebühr → größere Toleranz, dafür gleiche Stückzahl
+      if (Math.abs(Math.abs(x.betrag || 0) - Math.abs(t.betrag || 0)) >= (csv ? 1.5 : 0.011)) continue;
+      const lieferung = /lieferung$/.test(t.typ);
+      if ((x.typ === 'kauf' || x.typ === 'verkauf' || lieferung) && Math.abs((x.stueck || 0) - (t.stueck || 0)) >= (csv ? 0.006 : 0.02 * Math.max(1, x.stueck || 0))) continue;
+      if (x.ref && t.ref && x.ref !== t.ref) continue; // verschiedene Ordernummern
+      // Gleiche Art von Unterlage nennt denselben Tag; Abrechnung und Kontoauszug weichen um die Valuta ab, Depotüberträge je nach Bank
+      const tage = Math.abs(tageZwischen(x.datum, t.datum));
+      if (tage > (x.quelle === t.quelle && !lieferung ? 0 : 4)) continue;
+      // Der Kontoauszug bucht nie vor dem Handelstag: Treffer in dieser Richtung gehen vor
+      const verkehrt = x.quelle !== t.quelle && (x.quelle === 'kontoauszug' ? x.datum < t.datum : t.quelle === 'kontoauszug' && t.datum < x.datum);
+      const rang = tage + (verkehrt ? 5 : 0) + (x.quelle === t.quelle && !(x.ref && x.ref === t.ref) ? 10 : 0);
+      if (rang < bestRang) { best = x; bestRang = rang; }
+    }
+    return best;
+  }
+
   // ergebnisse: [{hash, pfad, ordner, datei, mtime, size, bank, art, ...Parserausgabe}]
   function uebernehme(bestand, ergebnisse) {
-    const bericht = { neu: [], duplikate: [], ersetzt: [], uebersprungen: [], fehler: [], buchungen: 0, trades: 0, bestaende: 0, naeherungErsetzt: 0 };
+    const bericht = { neu: [], neuGelesen: [], moeglichDoppelt: [], duplikate: [], ersetzt: [], uebersprungen: [], fehler: [], buchungen: 0, trades: 0, bestaende: 0, naeherungErsetzt: 0 };
+    // Mit älterer Leser-Version eingelesene Dateien zuerst entfernen, dann neu aufbauen
+    const erneut = new Set(); const alteTrades = bestand.trades;
+    for (const e of ergebnisse) {
+      const alt = e.hash && bestand.dateien[e.hash];
+      if (!alt || alt.leser === LESER_VERSION || e.art === 'fehler' || e.art === 'unbekannt') continue;
+      erneut.add(e.hash); entferneDatei(bestand, e.hash); delete bestand.dateien[e.hash];
+    }
+    // Eine ersetzte Datei ist nicht mehr da: Verweis lösen, falls die Korrektur neu gelesen wird
+    for (const d of Object.values(bestand.dateien)) if (d.ersetztDurch && erneut.has(d.ersetztDurch)) delete d.ersetztDurch;
     for (const e of ergebnisse) {
       if (e.pfad) bestand.bekannt[e.pfad] = { mtime: e.mtime, size: e.size, hash: e.hash };
       if (e.hash && bestand.dateien[e.hash]) {
         const alt = bestand.dateien[e.hash];
         // Früher nicht erkannte Dateien und Holdings-Dateien mit neuem Leser ersetzen
         if (alt.art === 'fehler' || alt.art === 'unbekannt' || e.art === 'holdings') { entferneDatei(bestand, e.hash); delete bestand.dateien[e.hash]; }
-        else if (e.art === 'konto' && alt.endSaldo === undefined) { alt.endSaldo = e.endSaldo ?? null; bericht.duplikate.push(e.datei); continue; }
-        else if (alt.fsa === undefined && e.art !== 'konto') { alt.fsa = e.fsa || null; bericht.duplikate.push(e.datei); continue; }
         else { bericht.duplikate.push(e.datei); continue; }
       }
-      const meta = { pfad: e.pfad, ordner: e.ordner, datei: e.datei, mtime: e.mtime, bank: e.bank, art: e.art, konto: e.konto, zeitraum: e.zeitraum || null, korrektur: !!e.korrektur, hinweise: e.hinweise || [], saldoOk: e.saldoOk ?? null, endSaldo: e.endSaldo ?? null, fsa: e.fsa || null, importiert: heuteIso() };
+      const meta = { pfad: e.pfad, ordner: e.ordner, datei: e.datei, mtime: e.mtime, bank: e.bank, art: e.art, konto: e.konto, zeitraum: e.zeitraum || null, korrektur: !!e.korrektur, hinweise: e.hinweise || [], saldoOk: e.saldoOk ?? null, endSaldo: e.endSaldo ?? null, fsa: e.fsa || null, leser: LESER_VERSION, importiert: heuteIso() };
       bestand.dateien[e.hash] = meta;
       if (e.art === 'fehler' || e.art === 'unbekannt') { bericht.fehler.push(e.datei); continue; }
       if (e.art === 'info') { bericht.uebersprungen.push(e.datei); continue; }
@@ -198,7 +220,7 @@
         const korr = Object.entries(bestand.dateien).find(([h, d]) => h !== e.hash && d.korrektur && !d.ersetztDurch && d.konto === e.konto && d.zeitraum && d.zeitraum.von === e.zeitraum.von && d.zeitraum.bis === e.zeitraum.bis);
         if (korr) { meta.ersetztDurch = korr[0]; bericht.ersetzt.push(e.datei); continue; }
       }
-      bericht.neu.push(e.datei);
+      (erneut.has(e.hash) ? bericht.neuGelesen : bericht.neu).push(e.datei);
       if (e.art === 'holdings') {
         bestand.holdings = bestand.holdings || {};
         for (const [h, x] of Object.entries(bestand.holdings)) if (x.pfad === e.pfad) delete bestand.holdings[h];
@@ -213,21 +235,30 @@
       konto = konto || { typ: 'depot', name: e.ordner };
       // Buchungen (Giro, Karte; Verrechnungskonten der Broker nur als Quelle für Trades)
       if (konto.typ === 'giro' || konto.typ === 'karte') {
+        const anzahl = {};
         for (const b of e.buchungen || []) {
-          const id = hash([e.ordner, e.bank, b.datum, b.betrag, b.text].join('|'));
+          // Gleiche Zahlungen im selben Auszug durchzählen (die erste behält ihre bisherige ID)
+          const basis = [e.ordner, e.bank, b.datum, b.betrag, b.text].join('|');
+          const n = (anzahl[basis] = (anzahl[basis] || 0) + 1);
+          const id = hash(n > 1 ? `${basis}|#${n}` : basis);
           if (bestand.buchungen.some((x) => x.id === id)) continue;
           bestand.buchungen.push({ id, ordner: e.ordner, konto: e.bank === 'ING' ? 'ING Girokonto' : e.bank, datum: b.datum, betrag: b.betrag, art: b.art, empfaenger: b.empfaenger, text: b.text, datei: e.hash });
           bericht.buchungen++;
         }
         if (e.karte) bestand.karten.push({ ...e.karte, datei: e.hash, ordner: e.ordner });
       }
+      const vergeben = new Set(); const jeSchluessel = {};
       for (const t0 of e.trades || []) {
         const t = { ...t0, ordner: e.ordner, datei: e.hash };
-        t.id = hash(tradeSchluessel(t) + '|' + e.hash);
-        // gleiche Buchung schon vorhanden?
-        // CSV-Exporte (Scalable) nennen den Betrag ohne Ordergebühr → größere Toleranz, dafür gleiche Stückzahl
+        const ts = tradeSchluessel(t) + '|' + e.hash; const n = (jeSchluessel[ts] = (jeSchluessel[ts] || 0) + 1);
+        t.id = hash(n > 1 ? `${ts}|#${n}` : ts);
+        // gleiche Buchung schon aus einer anderen Unterlage vorhanden?
         const mitCsv = (x) => x.quelle === 'csv' || t.quelle === 'csv';
-        const gleich = bestand.trades.find((x) => x.ordner === t.ordner && x.isin === t.isin && x.typ === t.typ && Math.abs(Math.abs(x.betrag || 0) - Math.abs(t.betrag || 0)) < (mitCsv(x) && x.quelle !== t.quelle ? 1.5 : 0.011) && Math.abs(tageZwischen(x.datum, t.datum)) <= 4 && (x.typ !== 'kauf' && x.typ !== 'verkauf' || Math.abs((x.stueck || 0) - (t.stueck || 0)) < (mitCsv(x) && x.quelle !== t.quelle ? 0.006 : 0.02 * Math.max(1, x.stueck || 0))));
+        const gleich = findeGleiche(bestand.trades, t, vergeben);
+        if (gleich) {
+          vergeben.add(gleich);
+          if (gleich.quelle === 'abrechnung' && t.quelle === 'abrechnung' && !(gleich.ref && t.ref) && /^(kauf|verkauf)$/.test(t.typ)) bericht.moeglichDoppelt.push(`${t.name || t.isin}, ${t.typ} am ${t.datum.split('-').reverse().join('.')} (${e.datei})`);
+        }
         if (gleich && mitCsv(gleich) && gleich.quelle !== t.quelle && gleich.quelle !== 'abrechnung' && t.quelle !== 'abrechnung') {
           // Kontoauszug + CSV: Betrag (mit Gebühren) vom Kontoauszug, genaue Stückzahl und Sparplan-Kennung aus der CSV
           const csv = t.quelle === 'csv' ? t : gleich; const ka = t.quelle === 'csv' ? gleich : t;
@@ -241,13 +272,58 @@
           if (rang(t) > rang(gleich)) { Object.assign(gleich, t, { id: gleich.id }); bericht.naeherungErsetzt++; }
           continue;
         }
-        bestand.trades.push(t); bericht.trades++;
+        bestand.trades.push(t); vergeben.add(t); bericht.trades++;
       }
       for (const p of e.positionen || []) { bestand.bestaende.push({ ...p, ordner: e.ordner, datei: e.hash }); bericht.bestaende++; }
     }
+    uebertrageEinstand(bestand, alteTrades);
     bestand.protokoll.unshift({ zeit: new Date().toISOString(), ...bericht });
     bestand.protokoll = bestand.protokoll.slice(0, 30);
     return bericht;
+  }
+
+  // Von Hand eingetragene Einstände behalten, wenn die Buchung beim Neulesen eine andere ID bekommt
+  function uebertrageEinstand(bestand, alteTrades) {
+    const e = (bestand.manuell || {}).einstand || {};
+    const ids = new Set(bestand.trades.map((t) => t.id));
+    for (const id of Object.keys(e)) {
+      if (ids.has(id)) continue;
+      const a = alteTrades.find((t) => t.id === id);
+      const n = a && bestand.trades.find((t) => e[t.id] == null && t.ordner === a.ordner && t.isin === a.isin && t.typ === a.typ && Math.abs((t.stueck || 0) - (a.stueck || 0)) < 0.01 && Math.abs(tageZwischen(t.datum, a.datum)) <= 4);
+      if (n) { e[n.id] = e[id]; delete e[id]; }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Aktiensplits: ältere Stückzahlen und Kurse auf heutige Anteile umrechnen (Beträge bleiben)
+  // ------------------------------------------------------------------
+  function mitSplits(bestand) {
+    const splits = ((bestand.manuell || {}).splits || []).filter((s) => s.isin && s.datum && s.faktor > 0 && s.faktor !== 1);
+    if (!splits.length) return bestand;
+    const f = (isin, datum) => splits.reduce((x, s) => (s.isin === isin && datum && datum < s.datum ? x * s.faktor : x), 1);
+    const um = (x) => { const k = f(x.isin, x.datum); return k === 1 ? x : { ...x, stueck: x.stueck == null ? x.stueck : x.stueck * k, kurs: x.kurs == null ? x.kurs : x.kurs / k, split: k }; };
+    const jeIsin = (map, fn) => Object.fromEntries(Object.entries(map || {}).map(([isin, v]) => [isin, splits.some((s) => s.isin === isin) ? fn(isin, v) : v]));
+    return { ...bestand, trades: bestand.trades.map(um), bestaende: bestand.bestaende.map(um),
+      online: jeIsin(bestand.online, (isin, v) => ({ ...v, punkte: (v.punkte || []).map(([d, k]) => [d, k / f(isin, d)]) })),
+      kurse: jeIsin(bestand.kurse, (isin, v) => ({ ...v, kurs: v.kurs / f(isin, v.datum) })),
+      divDaten: bestand.divDaten && { ...bestand.divDaten, daten: jeIsin(bestand.divDaten.daten, (isin, l) => l.map((d) => ({ ...d, wert: d.wert / f(isin, d.ex) }))) } };
+  }
+  // Kurssprünge um einen glatten Faktor (2:1, 10:1, 1:10 …) zwischen zwei Handelstagen: wahrscheinlich ein Split
+  function splitVerdacht(bestand) {
+    const out = []; const bekannt = (bestand.manuell || {}).splits || [];
+    const imBestand = new Set(bestand.trades.map((t) => t.isin));
+    for (const [isin, v] of Object.entries(bestand.online || {})) {
+      if (isin === 'BTC' || !imBestand.has(isin)) continue;
+      const p = v.punkte || [];
+      for (let i = 1; i < p.length; i++) {
+        if (tageZwischen(p[i - 1][0], p[i][0]) > 7) continue;
+        const q = p[i - 1][1] / p[i][1]; const n = Math.round(Math.max(q, 1 / q));
+        if (n < 2 || Math.abs(Math.max(q, 1 / q) / n - 1) > 0.04) continue;
+        const datum = p[i][0];
+        if (!bekannt.some((s) => s.isin === isin && Math.abs(tageZwischen(s.datum, datum)) <= 7)) out.push({ isin, datum, faktor: q > 1 ? n : 1 / n, von: p[i - 1][1], auf: p[i][1], name: (bestand.trades.find((t) => t.isin === isin && t.name) || {}).name || isin });
+      }
+    }
+    return out;
   }
 
   // Stückzahlen aus Kontoauszügen (2 Nachkommastellen) an Depotauszüge angleichen
@@ -427,11 +503,31 @@
   // ------------------------------------------------------------------
   // FIFO je Depot und Wertpapier
   // ------------------------------------------------------------------
+  // Depotwechsel: jeder Auslieferung die passende Einlieferung zuordnen (gleiche Stückzahl, höchstens 30 Tage Abstand)
+  function uebertraege(trades) {
+    const paare = new Map(); // Einlieferung -> Auslieferung
+    for (const a of trades) {
+      if (a.typ !== 'auslieferung') continue;
+      let best = null; let abstand = 31;
+      for (const e of trades) {
+        if (e.typ !== 'einlieferung' || e.isin !== a.isin || paare.has(e) || Math.abs((e.stueck || 0) - (a.stueck || 0)) >= 0.001) continue;
+        const tage = Math.abs(tageZwischen(a.datum, e.datum));
+        if (tage < abstand) { best = e; abstand = tage; }
+      }
+      if (best) paare.set(best, a);
+    }
+    return paare;
+  }
+
   function fifo(trades, { kursliste = {}, reihe = {}, heute = heuteIso(), einstandManuell = {} } = {}) {
     const pos = new Map();
     const pool = {}; // Auslieferungen: isin -> [lots]
     const verkaeufe = []; const hinweise = [];
-    const sortiert = [...trades].filter((t) => t.isin).sort((a, b) => (a.datum || '').localeCompare(b.datum || '') || rangTyp(a.typ) - rangTyp(b.typ));
+    // Einlieferung nach ihrer Auslieferung buchen, auch wenn die Bank sie am selben Tag oder früher datiert
+    const paare = uebertraege(trades);
+    const wann = (t) => { const a = paare.get(t); return a && a.datum > (t.datum || '') ? a.datum : t.datum || ''; };
+    const rang = (t) => (paare.has(t) ? 7 : rangTyp(t.typ));
+    const sortiert = [...trades].filter((t) => t.isin).sort((a, b) => wann(a).localeCompare(wann(b)) || rang(a) - rang(b));
     for (const t of sortiert) {
       const key = t.ordner + '|' + t.isin;
       if (!pos.has(key)) pos.set(key, { ordner: t.ordner, isin: t.isin, name: t.name || t.isin, lots: [], kaeufe: 0, verkaeufe: 0, wiederanlage: 0, dividenden: 0, realisiert: 0, gebuehren: 0, steuern: 0, einlieferungen: 0, flows: [], erster: t.datum, raten: 0, einzelkaeufe: 0, trades: [] });
@@ -456,9 +552,10 @@
         }
         if (rest > 0.001) hinweise.push(`${t.ordner}: ${t.typ} von ${t.stueck} ${t.name || t.isin} am ${t.datum}, aber nur ${r2((t.stueck || 0) - rest)} im Bestand.`);
         if (t.typ === 'verkauf') {
-          const gewinn = b - abgang;
-          p.realisiert += gewinn; p.verkaeufe += b;
-          verkaeufe.push({ ordner: t.ordner, isin: t.isin, name: p.name, datum: t.datum, stueck: t.stueck, erloes: b, einstand: r2(abgang), gewinn: r2(gewinn) });
+          const steuern = t.steuern || 0;
+          const gewinn = b + steuern - abgang; // vor Steuer: die Bank zieht sie vom Erlös ab
+          p.realisiert += gewinn; p.verkaeufe += b; p.steuern += steuern;
+          verkaeufe.push({ ordner: t.ordner, isin: t.isin, name: p.name, datum: t.datum, stueck: t.stueck, erloes: b, einstand: r2(abgang), steuern: r2(steuern), gewinn: r2(gewinn) });
           p.flows.push({ datum: t.datum, betrag: b });
         } else if (t.typ === 'entgelt') {
           p.realisiert -= abgang; // Depotentgelt per Anteilsverkauf
@@ -481,6 +578,7 @@
           p.lots.push({ datum: t.datum, stueck: rest, preis }); kosten += rest * preis;
           if (manuell == null) hinweise.push(`${t.ordner}: Einlieferung ${t.stueck} ${t.name || t.isin} am ${t.datum} ohne Einstand – vorläufig zum Kurs des Tages bewertet (Näherung). Einstand bitte unter Wertpapier-Buchungen eintragen.`);
         }
+        p.lots.sort((x, y) => (x.datum || '').localeCompare(y.datum || '')); // FIFO nach Anschaffung, nicht nach Eingang im Depot
         p.einlieferungen += kosten; p.kaeufe += kosten;
         p.flows.push({ datum: t.datum, betrag: -kosten, intern: true });
       } else if (t.typ === 'dividende') {
@@ -578,7 +676,7 @@
       for (const t of trades) {
         if (!(t.datum > a.datum && t.datum <= e.datum)) continue;
         let f = 0;
-        if (t.typ === 'kauf' && !t.wiederanlage) f = -t.betrag;
+        if (t.typ === 'kauf') f = -t.betrag; // Wiederanlage gleicht ihre Ausschüttung aus
         else if (t.typ === 'verkauf') f = -t.betrag;
         else if (t.typ === 'dividende') f = -t.betrag;
         else if (t.typ === 'einlieferung' || t.typ === 'auslieferung') continue;
@@ -881,7 +979,8 @@
     return verkaufSimulieren(lots, st, opt);
   }
 
-  function berechne(bestand, heute = heuteIso()) {
+  function berechne(roh, heute = heuteIso()) {
+    const bestand = mitSplits(roh);
     const ang = gleicheNaeherungenAn(bestand.trades, bestand.bestaende);
     const trades = mitImplizitenDividenden(ang.trades);
     const kl = kurse(bestand);
@@ -934,12 +1033,12 @@
       letzte12: letzte12(depotTrades, fk.verkaeufe, heute),
       kinder, kinderVerkaeufe: fKinder.verkaeufe,
       abgleich: abgleich(trades, bestand.bestaende, bestand.dateien),
-      luecken: lk,
+      luecken: lk, splitVerdacht: splitVerdacht(roh),
       hinweise: [...fk.hinweise, ...fKinder.hinweise, ...ang.hinweise, ...Object.entries((bestand.kurseOnline && bestand.kurseOnline.fehler) || {}).map(([isin, f]) => `Kein Online-Kurs für ${isin}: ${f}`)],
       buchungen: kat.buchungen, kartenFehlend: kat.kartenFehlend,
       budget: budget(kat.buchungen),
     };
   }
 
-  return { neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION, kontostaende, fsaAusDokumenten };
+  return { mitSplits, splitVerdacht, uebertraege, neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION, kontostaende, fsaAusDokumenten };
 });

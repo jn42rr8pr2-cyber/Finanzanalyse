@@ -1,6 +1,6 @@
 {
   "name": "finanzanalyse",
-  "version": "0.6.4",
+  "version": "0.7.0",
   "description": "Budget- und Depotanalyse aus Bank-Unterlagen (lokal)",
   "main": "main.js",
   "scripts": {
