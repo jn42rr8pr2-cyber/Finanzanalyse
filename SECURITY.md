@@ -8,6 +8,7 @@ Finanzanalyse verarbeitet sensible Finanzdaten. Sie bleiben auf dem eigenen Rech
 - Ohne verfügbare Betriebssystem-Verschlüsselung wird nicht gespeichert (kein Klartext-Fallback).
 - Sicherungen („Sicherung speichern“) und der iPhone-Export (`.fanx`) sind mit einem eigenen Passwort verschlüsselt: AES-256-GCM, Schlüssel per PBKDF2-SHA-256 mit 600.000 Runden, Passwort mindestens 12 Zeichen (Passphrase empfohlen), Unicode-normalisiert (NFC). Ab Format-Version 2 sind die Kopfdaten mit authentifiziert, die Rundenzahl ist begrenzt.
 - Der Hauptprozess schreibt Exporte und Sicherungen nur, wenn sie verschlüsselt sind (Ausnahme: Voreinstellungen ohne Beträge, CSV-Export der Positionen).
+- Automatische Sicherung (optional): gleiche Verschlüsselung, höchstens eine Datei pro Tag im selbst gewählten Ordner, die letzten 8 bleiben. Das Passwort liegt per `safeStorage` verschlüsselt auf dem Rechner.
 - Für den automatischen iPhone-Export liegt dessen Passwort per `safeStorage` verschlüsselt auf dem Rechner.
 
 ## Zugriff

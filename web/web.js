@@ -64,7 +64,7 @@
         case 'standard-ordner': return null;
         case 'entsperren': return true;
         case 'sperre-status': return null;
-        case 'auto-export-status': case 'auto-export-schreiben': return null;
+        case 'auto-export-status': case 'auto-export-schreiben': case 'auto-sicherung-status': case 'auto-sicherung-schreiben': return null;
         case 'link-oeffnen': window.open(a[0], '_blank', 'noopener'); return true;
         case 'kurse-online': throw new Error('Kurse aktualisierst du in der Desktop-App.');
         default: return nurDesktop();

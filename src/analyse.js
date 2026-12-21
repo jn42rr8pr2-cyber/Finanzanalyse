@@ -1,9 +1,9 @@
 // Auswertungen für Übersicht, Analyse, Dividenden, Steuern und Budget (rechnet nur, zeichnet nichts).
 // Läuft im Fenster (window.Analyse) und in Node (Tests).
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.Analyse = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./kern'));
+  else root.Analyse = factory(root.Kern);
+})(typeof self !== 'undefined' ? self : this, function (Kern) {
   const TAG = 86400000;
   const iso = (d) => new Date(d).toISOString().slice(0, 10);
   const plusTage = (d, n) => iso(Date.parse(d) + n * TAG);
@@ -27,19 +27,12 @@
   }
 
   // Interne Überträge (Ein- und Auslieferung gleicher Stückzahl innerhalb von 30 Tagen) sind keine Zu- oder Abflüsse
-  function intern(trades) {
-    const s = new Set();
-    for (const a of trades) if (a.typ === 'auslieferung') {
-      const e = trades.find((x) => x.typ === 'einlieferung' && x.isin === a.isin && Math.abs((x.stueck || 0) - (a.stueck || 0)) < 0.001 && Math.abs(Date.parse(x.datum) - Date.parse(a.datum)) <= 30 * TAG);
-      if (e) { s.add(a); s.add(e); }
-    }
-    return s;
-  }
+  const intern = (trades) => new Set([...Kern.uebertraege(trades)].flat());
   // Zu-/Abfluss eines Trades aus Sicht des Depots (+ = Geld hinein)
   function fluss(t, reihe, ints) {
-    if (t.typ === 'kauf') return t.wiederanlage ? 0 : -(t.betrag || 0);
+    if (t.typ === 'kauf') return -(t.betrag || 0); // auch Wiederanlage: gleicht die Ausschüttung aus
     if (t.typ === 'verkauf') return -(t.betrag || 0);
-    if (t.typ === 'dividende') return t.implizit ? 0 : -(t.betrag || 0); // Ausschüttung verlässt das Depot
+    if (t.typ === 'dividende') return -(t.betrag || 0); // Ausschüttung verlässt das Depot
     if ((t.typ === 'einlieferung' || t.typ === 'auslieferung') && !ints.has(t)) return (t.typ === 'einlieferung' ? 1 : -1) * (t.stueck || 0) * (kursAm(reihe, t.isin, t.datum) || 0);
     return 0;
   }
@@ -114,20 +107,21 @@
     const a = r[0]; const e = r[r.length - 1];
     const im = trades.filter((t) => t.datum > von && t.datum <= bis);
     const ints = intern(trades);
-    let ein = 0; let aus = 0; let divAus = 0; let div = 0; let geb = 0; let steu = 0;
+    let ein = 0; let aus = 0; let wieder = 0; let steuVerkauf = 0; let div = 0; let geb = 0; let steu = 0;
     const flows = [];
     if (a.wert > 0) flows.push({ datum: von, betrag: -a.wert });
     for (const t of im) {
       const x = fluss(t, reihe, ints);
-      if (x > 0) ein += x; else if (t.typ !== 'dividende') aus += -x;
-      if (t.typ === 'dividende') { div += t.betrag || 0; if (!t.implizit) divAus += t.betrag || 0; }
+      if (t.typ === 'kauf' && t.wiederanlage) wieder += x; else if (x > 0) ein += x; else if (t.typ !== 'dividende') aus += -x;
+      if (t.typ === 'dividende') div += t.betrag || 0;
+      if (t.typ === 'verkauf') steuVerkauf += t.steuern || 0;
       geb += t.gebuehren || 0; steu += t.steuern || 0;
       if (x) flows.push({ datum: t.datum, betrag: -x });
     }
     if (e.wert > 0) flows.push({ datum: bis, betrag: e.wert });
     const realisiert = verkaeufe.filter((v) => v.datum > von && v.datum <= bis).reduce((s, v) => s + v.gewinn, 0);
-    const gesamtertrag = e.wert - a.wert - (ein - aus) + divAus;
-    const kursgewinn = gesamtertrag - realisiert - div;
+    const gesamtertrag = e.wert - a.wert - (ein - aus) + div - wieder;
+    const kursgewinn = gesamtertrag - realisiert - div + steuVerkauf; // realisierte Gewinne sind vor Steuer
     const tw = twror(r);
     const jahre = Math.max((Date.parse(bis) - Date.parse(von)) / TAG / 365.25, 1 / 365);
     const i = izf(flows);
@@ -164,6 +158,8 @@
     return 'Aktien';
   }
   const istFonds = (k) => k === 'ETF' || k === 'Fonds';
+  // Teilfreistellung, solange nichts eingestellt ist: 30 % für Fonds (Annahme Aktienfonds), sonst keine
+  const tfStandard = (isin, name) => (istFonds(assetklasse(isin, name)) ? 0.3 : 0);
 
   // Gewinner und Verlierer im Zeitraum (je Wertpapier)
   function topFlop(wertpapiere, reihe, von, bis) {
@@ -196,38 +192,46 @@
   }
 
   // ---------- Steuern ----------
+  // Ausschüttung je Anteil im Jahr (vor Steuer) je ISIN. Sie gilt für den ganzen Fonds, deshalb zählt das Depot,
+  // das alle Termine mitgenommen hat, auch für Depots, die später dazukamen.
+  function jeAnteilAusgeschuettet(trades, paare, jahr) {
+    const imDepot = new Set([...paare].filter(([e, a]) => e.ordner === a.ordner).flat());
+    const je = {}; const out = {};
+    for (const t of trades) if (t.typ === 'dividende' && t.datum.slice(0, 4) === String(jahr)) {
+      const n = trades.filter((x) => x.ordner === t.ordner && x.isin === t.isin && x.datum <= t.datum && !imDepot.has(x)).reduce((s, x) => s + wirkung(x), 0);
+      if (n > 0) { const d = (je[t.isin] = je[t.isin] || {}); d[t.ordner] = (d[t.ordner] || 0) + brutto(t) / n; }
+    }
+    for (const [isin, d] of Object.entries(je)) out[isin] = Math.max(...Object.values(d));
+    return out;
+  }
+  // Ausschüttung vor Steuerabzug (gebucht wird der Betrag nach Steuer)
+  const brutto = (t) => (t.betrag || 0) + (t.steuern || 0);
+
   // Vorabpauschale eines Jahres je Depot (Schätzung, Stand heute für das laufende Jahr)
   const steuersatz = (kist) => (kist ? 0.25 / (1 + kist / 4) * (1 + 0.055 + kist) : 0.26375);
   function vorabpauschale(trades, reihe, jahr, heute, { teilfreistellung = 0.3, tf = {}, kist = 0, basiszins = null, endFaktor = 1 } = {}) {
     const bz = BASISZINS[jahr] ?? basiszins;
     if (bz == null) return { jahr, basiszins: null, depots: [], summe: 0, steuer: 0 };
     const start = `${jahr - 1}-12-31`; const ende = jahr === +heute.slice(0, 4) ? heute : `${jahr}-12-31`;
-    const gruppen = {};
-    for (const t of trades) if (t.isin) (gruppen[t.ordner + '|' + t.isin] = gruppen[t.ordner + '|' + t.isin] || []).push(t);
+    // Bestand am Stichtag mit ursprünglichem Kaufdatum: Ein Depotwechsel ist kein neuer Kauf, verkaufte Anteile fallen weg.
+    // Ist ein Übertrag am Stichtag noch unterwegs, zählt die spätere Einlieferung schon mit.
+    const paare = Kern.uebertraege(trades);
+    const bisEnde = trades.filter((t) => t.isin && (t.datum <= ende || (paare.has(t) && paare.get(t).datum <= ende)));
+    const ausschuettung = jeAnteilAusgeschuettet(bisEnde, paare, jahr);
     const depots = {};
-    for (const [key, ts] of Object.entries(gruppen)) {
-      const [ordner, isin] = key.split('|');
-      const name = (ts.find((t) => t.name) || {}).name || isin;
-      if (!istFonds(assetklasse(isin, name))) continue;
+    for (const p of Kern.fifo(bisEnde, { heute: ende }).positionen) {
+      const { ordner, isin, name } = p;
+      if (p.stueck <= 1e-6 || !istFonds(assetklasse(isin, name))) continue;
       const p0 = kursAm(reihe, isin, start); const p1r = kursAm(reihe, isin, ende);
       if (!p0 || !p1r) continue;
       const p1 = ende === heute ? p1r * endFaktor : p1r;
       const tfI = tf[isin] ?? teilfreistellung;
-      const sort = [...ts].sort((a, b) => a.datum.localeCompare(b.datum));
-      // Ausschüttung je Anteil im Jahr
-      let dist = 0;
-      for (const t of sort) if (t.typ === 'dividende' && t.datum.slice(0, 4) === String(jahr)) { const n = sort.filter((x) => x.datum <= t.datum).reduce((s, x) => s + wirkung(x), 0); if (n > 0) dist += (t.betrag || 0) / n; }
+      const dist = ausschuettung[isin] || 0;
       const basis = p0 * bz * 0.7;
       const jeAnteil = Math.max(0, Math.min(basis, p1 - p0 + dist) - dist);
       if (jeAnteil <= 0) continue;
-      // Anteile zum Jahresanfang voll, Käufe im Jahr um 1/12 je vollem Monat davor gekürzt
-      let n0 = sort.filter((t) => t.datum <= start).reduce((s, t) => s + wirkung(t), 0);
-      let gewichtet = Math.max(0, n0);
-      for (const t of sort) if (t.datum > start && t.datum <= ende) {
-        const w = wirkung(t);
-        if (w > 0) gewichtet += w * (13 - +t.datum.slice(5, 7)) / 12;
-        else gewichtet = Math.max(0, gewichtet + w); // Verkäufe mindern (vereinfachend)
-      }
+      // Anteile vom Jahresanfang voll, Käufe im Jahr um 1/12 je vollem Monat davor gekürzt
+      const gewichtet = p.lots.reduce((s, l) => s + l.stueck * (l.datum <= start ? 1 : (13 - +l.datum.slice(5, 7)) / 12), 0);
       const vp = gewichtet * jeAnteil;
       const d = (depots[ordner] = depots[ordner] || { ordner, vp: 0, steuerpflichtig: 0, posten: [] });
       d.vp += vp; d.steuerpflichtig += vp * (1 - tfI); d.posten.push({ isin, name, vp, jeAnteil, anteile: gewichtet, p0, p1, basis, dist });
@@ -249,7 +253,7 @@
       const n = ts.reduce((s, t) => s + wirkung(t), 0);
       const p0 = kursAm(reihe, isin, heute);
       if (!p0 || n <= 1e-6) continue;
-      const dist12 = ts.filter((t) => t.typ === 'dividende' && t.datum > vor).reduce((s, t) => s + (t.betrag || 0), 0) / n;
+      const dist12 = ts.filter((t) => t.typ === 'dividende' && t.datum > vor).reduce((s, t) => s + brutto(t), 0) / n;
       const basis = p0 * basiszins * 0.7;
       const jeAnteil = Math.max(0, Math.min(basis, p0 * wachstum + dist12) - dist12);
       const rate = sparrate[ordner + '|' + isin] || 0; // € je Monat
@@ -269,7 +273,7 @@
     const j = String(jahr); const out = {};
     const add = (o, x) => { out[o] = (out[o] || 0) + x; };
     for (const v of verkaeufe) if (v.datum.slice(0, 4) === j && v.isin !== 'BTC') add(v.ordner, v.gewinn * (istFonds(assetklasse(v.isin, v.name)) ? 1 - (tf[v.isin] ?? teilfreistellung) : 1));
-    for (const t of trades) if (t.typ === 'dividende' && t.datum.slice(0, 4) === j) add(t.ordner, (t.betrag || 0) * (istFonds(assetklasse(t.isin, t.name)) ? 1 - (tf[t.isin] ?? teilfreistellung) : 1));
+    for (const t of trades) if (t.typ === 'dividende' && t.datum.slice(0, 4) === j) add(t.ordner, brutto(t) * (istFonds(assetklasse(t.isin, t.name)) ? 1 - (tf[t.isin] ?? teilfreistellung) : 1));
     for (const d of (vpVorjahr && vpVorjahr.depots) || []) add(d.ordner, d.steuerpflichtig);
     return out;
   }
@@ -310,5 +314,5 @@
   // Monate einer Periode (für Monatsbudgets)
   const monateIn = (p, art) => (art === 'jahr' ? 12 : art === 'quartal' ? 3 : 1);
 
-  return { zeitraum, stichtage, wertReihe, twror, izf, kennzahlen, jahresrenditen, assetklasse, istFonds, topFlop, tagesaenderung, dividenden, vorabpauschale, vpPrognose, steuersatz, freibetragGenutzt, budgetPerioden, periodeVon, periodenFolge, verschiebe, monateIn, kursAm, INFLATION, BASISZINS, inflationJahr, plusTage };
+  return { zeitraum, stichtage, wertReihe, twror, izf, kennzahlen, jahresrenditen, assetklasse, istFonds, tfStandard, brutto, topFlop, tagesaenderung, dividenden, vorabpauschale, vpPrognose, steuersatz, freibetragGenutzt, budgetPerioden, periodeVon, periodenFolge, verschiebe, monateIn, kursAm, INFLATION, BASISZINS, inflationJahr, plusTage };
 });

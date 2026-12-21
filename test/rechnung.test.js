@@ -1,0 +1,146 @@
+// Rendite, Steuer, FIFO nach Depotwechsel, Splits und Import gleicher Buchungen – mit nachrechenbaren Zahlen
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const K = require('../src/kern');
+const A = require('../src/analyse');
+const { analysiere } = require('../src/parser');
+
+const ISIN = 'IE00B4L5Y983';
+const T = (o) => ({ ordner: 'D', isin: ISIN, name: 'iShares Core MSCI World ETF', gebuehren: 0, steuern: 0, ...o });
+const nah = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol, `${a} statt ${b}`);
+function bestand(trades, punkte, ordner = ['D']) {
+  const b = K.neuerBestand();
+  b.trades = trades; b.konten = ordner.map((o) => ({ ordner: o, typ: 'depot', name: o, gruppe: o }));
+  if (punkte) b.online = { [ISIN]: { punkte } };
+  return b;
+}
+const datei = (hash, trades, extra = {}) => ({ hash, pfad: '/' + hash, ordner: 'D', datei: hash + '.pdf', bank: 'ING', art: 'wertpapier', trades, ...extra });
+
+for (const mitAbrechnung of [true, false]) {
+  test(`Wiederanlage ${mitAbrechnung ? 'mit' : 'ohne'} Ertragsabrechnung zählt einmal`, () => {
+    const tr = [T({ typ: 'kauf', datum: '2025-12-01', stueck: 100, betrag: -10000 }), T({ typ: 'kauf', datum: '2026-03-02', stueck: 5, betrag: -500, wiederanlage: true })];
+    if (mitAbrechnung) tr.push(T({ typ: 'dividende', datum: '2026-03-02', betrag: 500 }));
+    const R = K.berechne(bestand(tr, [['2025-12-01', 100], ['2025-12-31', 100], ['2026-03-02', 100], ['2026-06-30', 100]]), '2026-06-30');
+    const k = A.kennzahlen(R.depotTrades, R.reihe, R.verkaeufe, '2025-12-31', '2026-06-30');
+    nah(R.gesamt.gesamtgewinn, 500); nah(k.gesamtertrag, 500); nah(k.dividenden, 500); nah(k.kursgewinn, 0); nah(k.einzahlungen, 0);
+    nah(k.twror, 0.05); nah(R.monatsrenditen.jahre['2026'], 0.05);
+  });
+}
+
+test('Ausgezahlte Dividende und Kursanstieg: Ertrag, TWROR und Dietz stimmen überein', () => {
+  const tr = [T({ typ: 'kauf', datum: '2025-12-01', stueck: 100, betrag: -10000 }), T({ typ: 'dividende', datum: '2026-03-31', betrag: 200 })];
+  const R = K.berechne(bestand(tr, [['2025-12-01', 100], ['2025-12-31', 100], ['2026-03-31', 100], ['2026-06-30', 110]]), '2026-06-30');
+  const k = A.kennzahlen(R.depotTrades, R.reihe, R.verkaeufe, '2025-12-31', '2026-06-30');
+  nah(k.gesamtertrag, 1200); nah(k.twror, 1.02 * 1.1 - 1); nah(R.monatsrenditen.jahre['2026'], 1.02 * 1.1 - 1);
+});
+
+test('Verkauf und Dividende: Gewinn und Freibetrag vor Steuer, Ertrag nach Steuer', () => {
+  const tr = [T({ typ: 'kauf', datum: '2025-01-02', stueck: 100, betrag: -10000 }), T({ typ: 'verkauf', datum: '2026-06-01', stueck: 100, betrag: 19000, steuern: 1000 }),
+    T({ typ: 'dividende', datum: '2026-03-01', isin: 'US0378331005', name: 'Apple Inc.', betrag: 73.63, steuern: 26.37 })];
+  const { verkaeufe, positionen } = K.fifo(tr, { heute: '2026-12-21' });
+  nah(verkaeufe[0].gewinn, 10000); nah(verkaeufe[0].steuern, 1000);
+  nah(positionen.find((p) => p.isin === ISIN).gesamtgewinn, 9000);
+  nah(A.freibetragGenutzt(tr, verkaeufe, null, 2026).D, 7000 + 100);
+  const k = A.kennzahlen(tr.slice(0, 2), { [ISIN]: [['2025-01-02', 100], ['2025-12-31', 150], ['2026-06-01', 200]] }, verkaeufe, '2025-01-01', '2026-12-21');
+  nah(k.gesamtertrag, 9000); nah(k.kursgewinn, 0);
+});
+
+test('Vorabpauschale: Depotwechsel ist kein neuer Kauf, Käufe zählen anteilig, Verkauftes nicht', () => {
+  const reihe = { [ISIN]: [['2024-12-31', 100], ['2025-12-31', 120]] };
+  const kauf = T({ typ: 'kauf', datum: '2024-01-02', stueck: 1000, betrag: -90000 });
+  const vp = (tr) => A.vorabpauschale(tr, reihe, 2025, '2026-12-21');
+  const voll = 1000 * 100 * 0.0253 * 0.7;
+  nah(vp([kauf]).summe, voll);
+  const wechsel = (aus, ein, ordner) => [kauf, T({ typ: 'auslieferung', datum: aus, stueck: 1000 }), T({ typ: 'einlieferung', datum: ein, stueck: 1000, ordner })];
+  nah(vp(wechsel('2025-12-05', '2025-12-08', 'D')).summe, voll);
+  const neu = vp(wechsel('2025-12-05', '2025-12-08', 'Neu')); nah(neu.summe, voll); assert.deepStrictEqual(neu.depots.map((d) => d.ordner), ['Neu']);
+  nah(vp(wechsel('2025-12-30', '2026-01-03', 'Neu')).summe, voll); // über den Jahreswechsel unterwegs
+  nah(vp([T({ typ: 'kauf', datum: '2025-10-15', stueck: 1000, betrag: -110000 })]).summe, voll * 3 / 12);
+  nah(vp([kauf, T({ typ: 'verkauf', datum: '2025-07-01', stueck: 400, betrag: 44000 })]).summe, voll * 0.6);
+  nah(vp([kauf, T({ typ: 'dividende', datum: '2025-06-01', betrag: 1000 })]).summe, voll - 1000);
+});
+
+test('FIFO nach Depotwechsel: ältester Kauf zuerst, auch bei gleichem Datum der Überträge', () => {
+  for (const ein of ['2025-01-03', '2025-01-02', '2025-01-01']) {
+    const tr = [T({ ordner: 'A', typ: 'kauf', datum: '2020-01-02', stueck: 10, betrag: -500 }), T({ ordner: 'B', typ: 'kauf', datum: '2024-01-02', stueck: 10, betrag: -900 }),
+      T({ ordner: 'B', typ: 'einlieferung', datum: ein, stueck: 10 }), T({ ordner: 'A', typ: 'auslieferung', datum: '2025-01-02', stueck: 10 }),
+      T({ ordner: 'B', typ: 'verkauf', datum: '2026-01-02', stueck: 10, betrag: 1000 })];
+    const f = K.fifo(tr, { heute: '2026-12-21' });
+    assert.deepStrictEqual(f.hinweise, []); nah(f.verkaeufe[0].gewinn, 500);
+    nah(f.positionen.find((p) => p.ordner === 'B').einstand, 900);
+  }
+});
+
+test('Aktiensplit: Verdacht erkannt, danach Bestand, Einstand und Rendite richtig', () => {
+  const tr = [T({ typ: 'kauf', datum: '2025-01-02', stueck: 10, betrag: -1000, kurs: 100 }), T({ typ: 'kauf', datum: '2026-02-02', stueck: 10, betrag: -110, kurs: 11 })];
+  const b = bestand(tr, [['2025-01-02', 100], ['2025-12-30', 100], ['2026-01-02', 10], ['2026-06-01', 11]]);
+  const v = K.berechne(b, '2026-06-01').splitVerdacht;
+  assert.deepStrictEqual(v.map((s) => [s.isin, s.datum, s.faktor]), [[ISIN, '2026-01-02', 10]]);
+  b.manuell.splits = [{ isin: ISIN, datum: '2026-01-02', faktor: 10 }];
+  const R = K.berechne(b, '2026-06-01');
+  assert.deepStrictEqual(R.splitVerdacht, []);
+  nah(R.gesamt.wert, 110 * 11); nah(R.gesamt.einstand, 1110); nah(R.reihe[ISIN][0][1], 10);
+  assert.strictEqual(b.trades[0].stueck, 10); // gespeicherte Buchung unverändert
+});
+
+test('Import: gleiche Zahlungen im selben Auszug bleiben, doppelter Auszug nicht', () => {
+  const b = K.neuerBestand(); b.konten = [{ ordner: 'G', typ: 'giro', name: 'G' }];
+  const x = { datum: '2026-05-01', betrag: -2.5, art: 'Lastschrift', empfaenger: 'Parkautomat', text: 'Parkautomat' };
+  const e = (hash) => ({ hash, pfad: '/' + hash, ordner: 'G', datei: hash, bank: 'ING', art: 'konto', buchungen: [x, { ...x }] });
+  K.uebernehme(b, [e('a')]); K.uebernehme(b, [e('b')]);
+  assert.strictEqual(b.buchungen.length, 2);
+  assert.notStrictEqual(b.buchungen[0].id, b.buchungen[1].id);
+});
+
+test('Import: gleich große Käufe bleiben getrennt, Kopien und Kontoauszug zählen nicht doppelt', () => {
+  const kauf = (datum, extra) => ({ typ: 'kauf', isin: ISIN, datum, stueck: 10, betrag: -1000, quelle: 'abrechnung', ...extra });
+  const zahl = (...dateien) => { const b = K.neuerBestand(); const ber = K.uebernehme(b, dateien); return [b.trades.length, ber.moeglichDoppelt.length]; };
+  assert.deepStrictEqual(zahl(datei('a', [kauf('2026-05-01')]), datei('b', [kauf('2026-05-04')])), [2, 0]);
+  assert.deepStrictEqual(zahl(datei('a', [kauf('2026-05-01', { ref: '111' })]), datei('b', [kauf('2026-05-01', { ref: '222' })])), [2, 0]);
+  assert.deepStrictEqual(zahl(datei('a', [kauf('2026-05-01', { ref: '111' })]), datei('b', [kauf('2026-05-01', { ref: '111' })])), [1, 0]);
+  assert.deepStrictEqual(zahl(datei('a', [kauf('2026-05-01')]), datei('b', [kauf('2026-05-01')])), [1, 1]); // ohne Ordernummer: nur Hinweis
+  const auszug = datei('k', [kauf('2026-05-03', { quelle: 'kontoauszug' }), kauf('2026-05-06', { quelle: 'kontoauszug' })]);
+  assert.deepStrictEqual(zahl(auszug, datei('a', [kauf('2026-05-01')]), datei('b', [kauf('2026-05-04')])), [2, 0]);
+  assert.deepStrictEqual(zahl(datei('a', [kauf('2026-05-01')]), datei('b', [kauf('2026-05-04')]), auszug), [2, 0]);
+});
+
+test('Neue Leser-Version: Dateien werden einmal neu ausgewertet, Eingaben bleiben', () => {
+  const b = K.neuerBestand(); b.konten = [{ ordner: 'G', typ: 'giro', name: 'G' }];
+  const x = { datum: '2026-05-01', betrag: -2.5, art: '', empfaenger: 'Park', text: 'Park' };
+  const giro = { hash: 'g', pfad: '/g', ordner: 'G', datei: 'g', bank: 'ING', art: 'konto', buchungen: [x, { ...x }] };
+  const ein = datei('e', [{ typ: 'einlieferung', isin: ISIN, datum: '2025-12-08', stueck: 5, betrag: 0, quelle: 'abrechnung' }]);
+  K.uebernehme(b, [giro, ein]);
+  b.buchungen.pop(); for (const d of Object.values(b.dateien)) delete d.leser; // Stand vor dem Update
+  b.manuell.kategorie[b.buchungen[0].id] = 'Mobilität';
+  b.trades[0].id = 'alt'; b.manuell.einstand.alt = 400;
+  assert.deepStrictEqual(K.bekannteDateien(b), {});
+  const ber = K.uebernehme(b, [giro, ein]);
+  assert.deepStrictEqual([ber.neu.length, ber.neuGelesen.length, b.buchungen.length, b.trades.length], [0, 2, 2, 1]);
+  assert.strictEqual(b.buchungen.filter((y) => b.manuell.kategorie[y.id]).length, 1);
+  assert.deepStrictEqual(b.manuell.einstand, { [b.trades[0].id]: 400 });
+  assert.deepStrictEqual(Object.keys(K.bekannteDateien(b)).sort(), ['/e', '/g']);
+  assert.strictEqual(K.uebernehme(b, [giro, ein]).duplikate.length, 2);
+});
+
+test('Ordnernummer wird gelesen, Teilfreistellung nur für Fonds', () => {
+  const r = analysiere([['ING-DiBa AG', 'Wertpapierabrechnung Kauf', 'Ordernummer 12345678', `ISIN (WKN)   ${ISIN} (A0RPWH)`, 'Nominale Stück   10', 'Kurs   EUR 98,50', 'Ausführungstag / -zeit   05.11.2026 um 09:04:11 Uhr', 'Endbetrag zu Ihren Lasten   EUR 985,00']], 'k.pdf');
+  assert.strictEqual(r.trades[0].ref, '12345678');
+  assert.strictEqual(A.tfStandard(ISIN, 'iShares Core MSCI World ETF'), 0.3);
+  assert.strictEqual(A.tfStandard('US0378331005', 'Apple Inc.'), 0);
+});
+
+test('Automatische Sicherung: eine Datei pro Tag, alte weg, fremde Dateien bleiben', () => {
+  const S = require('../src/sicherung');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fa-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'Finanzanalyse-Sicherung-2020-01-01.json'), 'von Hand');
+    for (let i = 1; i <= 12; i++) S.schreibe(dir, 'x' + i, `2026-01-${String(i).padStart(2, '0')}`);
+    S.schreibe(dir, 'neu', '2026-01-12');
+    assert.strictEqual(S.vorhandene(dir).length, S.BEHALTEN);
+    assert.strictEqual(fs.readdirSync(dir).length, S.BEHALTEN + 1);
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, S.vorhandene(dir).pop()), 'utf8')).daten, 'neu');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

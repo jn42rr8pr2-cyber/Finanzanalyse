@@ -230,6 +230,29 @@ handle('auto-export-schreiben', async (inhalt) => {
   const tmp = a.pfad + '.tmp'; fs.writeFileSync(tmp, text); fs.renameSync(tmp, a.pfad);
   return a.pfad;
 });
+// ---------- Automatische Sicherung (Passwort im System-Schlüsselbund verschlüsselt) ----------
+const SICHERUNG = require('./src/sicherung');
+const sichDatei = () => path.join(app.getPath('userData'), 'auto-sicherung.json');
+const sichLesen = () => { try { return JSON.parse(fs.readFileSync(sichDatei(), 'utf8')); } catch { return null; } };
+handle('auto-sicherung-einrichten', async (pw) => {
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Der System-Schlüsselbund ist nicht verfügbar.');
+  if (typeof pw !== 'string' || pw.length < require('./src/tresor').MIN_LAENGE) throw new Error('Das Passwort ist zu kurz.');
+  const r = await dialog.showOpenDialog(win, { title: 'Ordner für die automatischen Sicherungen wählen (z. B. in iCloud Drive)', properties: ['openDirectory', 'createDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  fs.writeFileSync(sichDatei(), JSON.stringify({ ordner: r.filePaths[0], pw: safeStorage.encryptString(pw).toString('base64') }), { mode: 0o600 });
+  return r.filePaths[0];
+});
+handle('auto-sicherung-status', async () => { const a = sichLesen(); return a ? { ordner: a.ordner, zuletzt: a.zuletzt || null } : null; });
+handle('auto-sicherung-aus', async () => { fs.rmSync(sichDatei(), { force: true }); return true; });
+handle('auto-sicherung-schreiben', async (inhalt) => {
+  const a = sichLesen(); if (!a) return null;
+  if (!fs.existsSync(a.ordner)) throw new Error('Ordner nicht gefunden: ' + a.ordner);
+  const text = await require('./src/tresor').verschluessele(inhalt, safeStorage.decryptString(Buffer.from(a.pw, 'base64')));
+  if (!istTresor(text)) throw new Error('Verschlüsselung fehlgeschlagen');
+  const pfad = SICHERUNG.schreibe(a.ordner, text);
+  fs.writeFileSync(sichDatei(), JSON.stringify({ ...a, zuletzt: new Date().toISOString() }), { mode: 0o600 });
+  return pfad;
+});
 handle('text-speichern', async (text, name) => {
   const r = await dialog.showSaveDialog(win, { title: 'Exportieren', defaultPath: path.join(app.getPath('downloads'), name || 'Export.csv') });
   if (r.canceled || !r.filePath) return null;
