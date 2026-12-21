@@ -262,10 +262,16 @@ function renderDividenden() {
 function steuerKontext() {
   const st = B.einst.steuer || {};
   const jahr = +R.heute.slice(0, 4);
+  // Depots, die auf die Steuer einer anderen Person laufen, lassen sich ausblenden
+  const ausgeblendet = new Set(st.ausgeblendet || []);
+  const alle = [...new Set([...R.depotTrades.map((t) => t.ordner), ...Object.keys(B.einst.fsa || {})])].filter((o) => o !== 'BSDEX');
+  const trades = R.depotTrades.filter((t) => !ausgeblendet.has(t.ordner));
+  const verkaeufe = (R.verkaeufe || []).filter((v) => !ausgeblendet.has(v.ordner));
+  const positionen = R.positionen.filter((p) => !ausgeblendet.has(p.ordner));
   const opt = { teilfreistellung: 0.3, tf: st.tf || {}, kist: (st.kirchensteuer || 0) / 100, endFaktor: 1 + (st.vpRest || 0) };
-  const vp = Analyse.vorabpauschale(R.depotTrades, R.reihe, jahr, R.heute, opt);
-  const vpVor = Analyse.vorabpauschale(R.depotTrades, R.reihe, jahr - 1, R.heute, opt);
-  const geschaetzt = Analyse.freibetragGenutzt(R.depotTrades, R.verkaeufe, vpVor, jahr, opt);
+  const vp = Analyse.vorabpauschale(trades, R.reihe, jahr, R.heute, opt);
+  const vpVor = Analyse.vorabpauschale(trades, R.reihe, jahr - 1, R.heute, opt);
+  const geschaetzt = Analyse.freibetragGenutzt(trades, verkaeufe, vpVor, jahr, opt);
   // Wert laut Bank (von Hand eingetragen) geht vor die Schätzung, gilt nur im eingetragenen Jahr
   const ist = (B.einst.fsaIst && B.einst.fsaIst.jahr === jahr) ? B.einst.fsaIst.werte || {} : {};
   const fsa = B.einst.fsa || {};
@@ -276,10 +282,14 @@ function steuerKontext() {
   for (const [o, d] of Object.entries(ausDok)) genutzt[o] = d.genutzt;
   for (const [o, v] of Object.entries(ist)) genutzt[o] = v;
   const freibetrag = st.pauschbetrag ?? 2000;
-  const ordner = [...new Set([...R.depotTrades.map((t) => t.ordner), ...Object.keys(fsa)])].filter((o) => o !== 'BSDEX');
+  const ordner = alle.filter((o) => !ausgeblendet.has(o));
   const name = (o) => (B.konten.find((k) => k.ordner === o) || {}).name || o;
   const satz = Analyse.steuersatz(opt.kist);
-  return { st, jahr, opt, vp, vpVor, genutzt, geschaetzt, ist, ausDok, freibetrag, fsa, ordner, name, satz };
+  return { st, jahr, opt, vp, vpVor, genutzt, geschaetzt, ist, ausDok, freibetrag, fsa, ordner, name, satz, alle, ausgeblendet, trades, positionen };
+}
+function depotWahl(K) {
+  if (K.alle.length < 2) return '';
+  return `<div class="small" style="margin:0 0 12px">Depots in der Steuer: ${K.alle.map((o) => `<label style="margin-right:12px;white-space:nowrap"><input type="checkbox" data-steueraus="${esc(o)}" ${K.ausgeblendet.has(o) ? '' : 'checked'}> ${esc(K.name(o))}</label>`).join('')}${K.ausgeblendet.size ? '<span class="muted"> · ausgeblendete Depots zählen hier nicht mit</span>' : ''}</div>`;
 }
 function steuerEinstellungen(K, mitPrognose) {
   const st = K.st;
@@ -300,7 +310,7 @@ function renderSteuern() {
   const genutztSumme = ordner.reduce((s, o) => s + Math.max(0, genutzt[o] || 0), 0);
   // Steuer im laufenden Jahr: was über den FSA hinausgeht
   const ueber = ordner.reduce((s, o) => s + Math.max(0, Math.max(0, genutzt[o] || 0) - (fsa[o] || 0)), 0);
-  let h = `<div class="kpis">${kpi('Freibetrag genutzt', `${eur(genutztSumme, true)} <span class="small muted">/ ${eur(freibetrag, true)}</span>`, eur(Math.max(0, freibetrag - genutztSumme), true) + ' noch verfügbar')}
+  let h = depotWahl(K) + `<div class="kpis">${kpi('Freibetrag genutzt', `${eur(genutztSumme, true)} <span class="small muted">/ ${eur(freibetrag, true)}</span>`, eur(Math.max(0, freibetrag - genutztSumme), true) + ' noch verfügbar')}
     ${kpi('Freistellungsaufträge', eur(zugeteilt, true), zugeteilt > freibetrag ? 'mehr als der Freibetrag!' : zugeteilt < freibetrag ? eur(freibetrag - zugeteilt, true) + ' nicht verteilt' : 'voll verteilt', zugeteilt > freibetrag ? 'neg' : '')}
     ${kpi(`Steuer ${jahr} (geschätzt)`, eur(ueber * K.satz, true), `auf ${eur(ueber, true)} über den Aufträgen`, ueber > 0 ? 'neg' : '')}
     ${kpi(`Vorabpauschale ${jahr}`, eur(vp.summe, true), `belastet Januar ${jahr + 1}`)}</div>`;
@@ -336,7 +346,7 @@ function freibetragNutzen(K, genutzt) {
     const frei = Math.max(0, (K.fsa[o] || 0) - Math.max(0, genutzt[o] || 0));
     if (frei < 1) continue;
     const m = gebuehrModell(o);
-    const ps = R.positionen.filter((p) => p.ordner === o && p.isin !== 'BTC' && p.stueck > 1e-6 && (p.lots || []).length && p.kurs > 0);
+    const ps = K.positionen.filter((p) => p.ordner === o && p.isin !== 'BTC' && p.stueck > 1e-6 && (p.lots || []).length && p.kurs > 0);
     for (const p of ps) {
       const tf = Analyse.istFonds(Analyse.assetklasse(p.isin, p.name)) ? ((st.tf || {})[p.isin] ?? 0.3) : 0;
       const sim = (n) => Kern.verkaufSimulieren(p.lots, n, { kurs: p.kurs, gebuehr: gebuehr(m, n * p.kurs), pauschbetrag: 0, kirchensteuer: st.kirchensteuer || 0, teilfreistellung: tf, krypto: false, heute: R.heute });
@@ -375,16 +385,16 @@ function renderVorab() {
   const tab = (v) => `<table><tr><th>Depot / Wertpapier</th><th class="num">Anteile*</th><th class="num">Kurs 1.1.</th><th class="num">Basisertrag je Anteil</th><th class="num">Ausschüttung je Anteil</th><th class="num">VP je Anteil</th><th class="num">Vorabpauschale</th><th class="num">steuerpflichtig</th><th class="num">Steuer</th></tr>
     ${v.depots.map((d) => `<tr class="sum"><td>${esc(name(d.ordner))}</td><td colspan="5"></td><td class="num">${eur(d.vp, true)}</td><td class="num">${eur(d.steuerpflichtig, true)}</td><td class="num">${eur(d.steuer, true)}</td></tr>` + d.posten.map((p) => `<tr><td style="padding-left:18px">${esc(p.name)}<div class="small muted">${esc(p.isin)}</div></td><td class="num">${stk(p.anteile)}</td><td class="num">${eur(p.p0)}</td><td class="num">${eur(p.basis)}</td><td class="num">${eur(p.dist)}</td><td class="num">${eur(p.jeAnteil)}</td><td class="num">${eur(p.vp, true)}</td><td></td><td></td></tr>`).join('')).join('') || '<tr><td colspan="9" class="muted">Keine Vorabpauschale (Wertverlust oder Ausschüttung höher als der Basisertrag).</td></tr>'}
     <tr class="sum"><td>Summe</td><td colspan="5"></td><td class="num">${eur(v.summe, true)}</td><td class="num">${eur(v.steuerpflichtig || 0, true)}</td><td class="num">${eur(v.steuer, true)}</td></tr></table>`;
-  let h = `<div class="kpis">${kpi(`Vorabpauschale ${jahr}`, eur(vp.summe, true), vp.basiszins != null ? `Basiszins ${pct(vp.basiszins, 2)}` : 'Basiszins noch nicht bekannt')}${kpi('davon steuerpflichtig', eur(vp.steuerpflichtig || 0, true), 'nach Teilfreistellung')}${kpi('Steuer ohne Freibetrag', eur(vp.steuer, true), `wird Anfang Januar ${jahr + 1} abgebucht`)}${kpi('Steuer nach Freistellungsauftrag', eur(vp.depots.reduce((s, d) => s + Math.max(0, d.steuerpflichtig - (K.fsa[d.ordner] || 0)), 0) * K.satz, true), 'mit deinen Aufträgen, auf dem Verrechnungskonto bereithalten')}</div>`;
+  let h = depotWahl(K) + `<div class="kpis">${kpi(`Vorabpauschale ${jahr}`, eur(vp.summe, true), vp.basiszins != null ? `Basiszins ${pct(vp.basiszins, 2)}` : 'Basiszins noch nicht bekannt')}${kpi('davon steuerpflichtig', eur(vp.steuerpflichtig || 0, true), 'nach Teilfreistellung')}${kpi('Steuer ohne Freibetrag', eur(vp.steuer, true), `wird Anfang Januar ${jahr + 1} abgebucht`)}${kpi('Steuer nach Freistellungsauftrag', eur(vp.depots.reduce((s, d) => s + Math.max(0, d.steuerpflichtig - (K.fsa[d.ordner] || 0)), 0) * K.satz, true), 'mit deinen Aufträgen, auf dem Verrechnungskonto bereithalten')}</div>`;
   h += karte(`Vorabpauschale ${jahr} (Stand ${dat(R.heute)})`, tab(vp) + steuerEinstellungen(K, false) + methode(`Basisertrag = Kurs am 1.1. × Basiszins (${jahr}: ${vp.basiszins != null ? pct(vp.basiszins, 2) : '?'}) × 70 %. Die Vorabpauschale ist der Basisertrag, höchstens aber die Wertsteigerung im Jahr plus Ausschüttungen, abzüglich der Ausschüttungen. * Anteile gewichtet: im Jahr gekaufte Anteile zählen je vollem Monat vor dem Kauf 1/12 weniger. Steuerpflichtig nach Teilfreistellung, Steuer 25 % + Soli${K.opt.kist ? ' + Kirchensteuer' : ''}. Sie wird mit dem Freistellungsauftrag des Folgejahres verrechnet und später beim Verkauf vom Gewinn abgezogen (keine Doppelbesteuerung).`));
   if (vpVor.basiszins != null) h += karte(`Vorabpauschale ${jahr - 1} (im Januar ${jahr} abgerechnet)`, tab(vpVor));
   return h;
 }
 
 // Laufende Sparraten je Depot und Wertpapier (Durchschnitt der letzten 3 Monate)
-function sparraten() {
+function sparraten(K) {
   const von = Analyse.plusTage(R.heute, -92); const out = {};
-  for (const t of R.depotTrades) if (t.typ === 'kauf' && t.sparplan && t.datum > von) out[t.ordner + '|' + t.isin] = (out[t.ordner + '|' + t.isin] || 0) + Math.abs(t.betrag || 0) / 3;
+  for (const t of K.trades) if (t.typ === 'kauf' && t.sparplan && t.datum > von) out[t.ordner + '|' + t.isin] = (out[t.ordner + '|' + t.isin] || 0) + Math.abs(t.betrag || 0) / 3;
   return out;
 }
 
@@ -392,11 +402,11 @@ function sparraten() {
 function renderSteuerPlanung() {
   const K = steuerKontext(); const { st, jahr, vp, freibetrag, fsa, name } = K;
   const j1 = jahr + 1;
-  const prog = Analyse.vpPrognose(R.depotTrades, R.reihe, j1, R.heute, { ...K.opt, basiszins: st.vpBasis ?? Analyse.BASISZINS[jahr] ?? 0.03, wachstum: st.vpWachstum ?? 0.05, sparrate: st.vpSpar !== false ? sparraten() : {} });
-  const div = Analyse.dividenden(R.depotTrades, R.dividendenKalender, R.gesamt.wert, R.heute);
+  const prog = Analyse.vpPrognose(K.trades, R.reihe, j1, R.heute, { ...K.opt, basiszins: st.vpBasis ?? Analyse.BASISZINS[jahr] ?? 0.03, wachstum: st.vpWachstum ?? 0.05, sparrate: st.vpSpar !== false ? sparraten(K) : {} });
+  const div = Analyse.dividenden(K.trades, R.dividendenKalender, R.gesamt.wert, R.heute);
   // erwartete Ausschüttungen je Depot: Vorschau des Folgejahres, sonst letzte 12 Monate
   const vor = Analyse.plusTage(R.heute, -365); const aus = {};
-  for (const t of R.depotTrades) if (t.typ === 'dividende' && t.datum > vor) aus[t.ordner] = (aus[t.ordner] || 0) + (t.betrag || 0) * (Analyse.istFonds(Analyse.assetklasse(t.isin, t.name)) ? 1 - ((st.tf || {})[t.isin] ?? 0.3) : 1);
+  for (const t of K.trades) if (t.typ === 'dividende' && t.datum > vor) aus[t.ordner] = (aus[t.ordner] || 0) + (t.betrag || 0) * (Analyse.istFonds(Analyse.assetklasse(t.isin, t.name)) ? 1 - ((st.tf || {})[t.isin] ?? 0.3) : 1);
   const ordner = [...new Set([...K.ordner, ...prog.depots.map((d) => d.ordner)])];
   const zeilen = ordner.map((o) => {
     const vpJ = (vp.depots.find((d) => d.ordner === o) || {}).steuerpflichtig || 0;
@@ -407,7 +417,7 @@ function renderSteuerPlanung() {
   const bedarf = zeilen.reduce((s, z) => s + z.bedarf, 0);
   // Vorschläge: Bedarf je Depot auf 50 € aufrunden, Summe immer = Freibetrag
   const restDepot = st.fsaRest && zeilen.some((z) => z.o === st.fsaRest) ? st.fsaRest : ((zeilen.find((z) => /ing/i.test(z.o)) || zeilen[0] || {}).o);
-  const gewinn = {}; for (const p of R.positionen) if (p.ordner !== 'BSDEX') gewinn[p.ordner] = (gewinn[p.ordner] || 0) + Math.max(0, p.kursgewinn || 0) * (Analyse.istFonds(Analyse.assetklasse(p.isin, p.name)) ? 1 - ((st.tf || {})[p.isin] ?? 0.3) : 1);
+  const gewinn = {}; for (const p of K.positionen) if (p.ordner !== 'BSDEX') gewinn[p.ordner] = (gewinn[p.ordner] || 0) + Math.max(0, p.kursgewinn || 0) * (Analyse.istFonds(Analyse.assetklasse(p.isin, p.name)) ? 1 - ((st.tf || {})[p.isin] ?? 0.3) : 1);
   const verteile = (rest) => {
     const v = {}; let basis = zeilen.map((z) => [z.o, Math.ceil(z.bedarf / 50 - 1e-9) * 50]);
     const summe = basis.reduce((s, [, x]) => s + x, 0);
@@ -427,7 +437,7 @@ function renderSteuerPlanung() {
   for (const z of zeilen) { z.vorschlag = vA[z.o] || 0; z.vorschlagB = vB[z.o] || 0; z.gewinn = gewinn[z.o] || 0; }
   const steuerAktuell = zeilen.reduce((s, z) => s + Math.max(0, z.bedarf - z.fsa), 0) * K.satz;
   const steuerVorschlag = zeilen.reduce((s, z) => s + Math.max(0, z.bedarf - z.vorschlag), 0) * K.satz;
-  let h = `<div class="kpis">${kpi(`Belastung Freibetrag ${j1}`, eur(bedarf, true), `Vorabpauschale ${jahr} + Ausschüttungen`)}${kpi('Steuer mit deinen Aufträgen', eur(steuerAktuell, true), '', steuerAktuell > 0.5 ? 'neg' : '')}${kpi('Steuer mit Vorschlag', eur(steuerVorschlag, true), steuerAktuell - steuerVorschlag > 0.5 ? eur(steuerAktuell - steuerVorschlag, true) + ' gespart' : '')}${kpi(`Vorabpauschale ${j1} (Prognose)`, eur(prog.summe, true), `steuerpflichtig ${eur(prog.steuerpflichtig, true)}, belastet Januar ${j1 + 1}`)}</div>`;
+  let h = depotWahl(K) + `<div class="kpis">${kpi(`Belastung Freibetrag ${j1}`, eur(bedarf, true), `Vorabpauschale ${jahr} + Ausschüttungen`)}${kpi('Steuer mit deinen Aufträgen', eur(steuerAktuell, true), '', steuerAktuell > 0.5 ? 'neg' : '')}${kpi('Steuer mit Vorschlag', eur(steuerVorschlag, true), steuerAktuell - steuerVorschlag > 0.5 ? eur(steuerAktuell - steuerVorschlag, true) + ' gespart' : '')}${kpi(`Vorabpauschale ${j1} (Prognose)`, eur(prog.summe, true), `steuerpflichtig ${eur(prog.steuerpflichtig, true)}, belastet Januar ${j1 + 1}`)}</div>`;
   h += karte(`Freistellungsaufträge für ${j1}`, `<table><tr><th>Depot</th><th class="num">Vorabpauschale ${jahr}<div class="small muted">Januar ${j1}</div></th><th class="num">Ausschüttungen<div class="small muted">wie letzte 12 Monate</div></th><th class="num">Bedarf ${j1}</th><th class="num">Dein Auftrag</th><th class="num">Vorschlag A<div class="small muted">Rest auf ein Depot</div></th><th class="num">Vorschlag B<div class="small muted">Rest nach Kursgewinn</div></th><th class="num">Kursgewinn offen<div class="small muted">steuerpflichtig</div></th><th class="num">VP ${j1}<div class="small muted">Januar ${j1 + 1}</div></th></tr>
     ${zeilen.map((z) => `<tr><td>${esc(name(z.o))}</td><td class="num">${eur(z.vpJ, true)}</td><td class="num">${eur(z.a, true)}</td><td class="num"><b>${eur(z.bedarf, true)}</b></td><td class="num ${z.fsa + 0.5 < z.bedarf ? 'neg' : ''}">${eur(z.fsa, true)}</td><td class="num">${eur(z.vorschlag, true)}</td><td class="num">${eur(z.vorschlagB, true)}</td><td class="num">${eur(z.gewinn, true)}</td><td class="num">${eur(z.vpJ1, true)}</td></tr>`).join('')}
     <tr class="sum"><td>Summe</td><td class="num">${eur(zeilen.reduce((s, z) => s + z.vpJ, 0), true)}</td><td class="num">${eur(zeilen.reduce((s, z) => s + z.a, 0), true)}</td><td class="num">${eur(bedarf, true)}</td><td class="num">${eur(zeilen.reduce((s, z) => s + z.fsa, 0), true)}</td><td class="num">${eur(freibetrag, true)}</td><td class="num">${eur(freibetrag, true)}</td><td class="num">${eur(zeilen.reduce((s, z) => s + z.gewinn, 0), true)}</td><td class="num">${eur(prog.steuerpflichtig, true)}</td></tr></table>
