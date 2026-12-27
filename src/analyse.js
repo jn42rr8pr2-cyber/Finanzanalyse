@@ -231,10 +231,13 @@
       const jeAnteil = Math.max(0, Math.min(basis, p1 - p0 + dist) - dist);
       if (jeAnteil <= 0) continue;
       // Anteile vom Jahresanfang voll, Käufe im Jahr um 1/12 je vollem Monat davor gekürzt
-      const gewichtet = p.lots.reduce((s, l) => s + l.stueck * (l.datum <= start ? 1 : (13 - +l.datum.slice(5, 7)) / 12), 0);
+      let anfang = 0; const monate = {};
+      for (const l of p.lots) if (l.datum <= start) anfang += l.stueck; else { const m = +l.datum.slice(5, 7); monate[m] = (monate[m] || 0) + l.stueck; }
+      const zukaeufe = Object.entries(monate).map(([m, stueck]) => ({ monat: +m, stueck, zwoelftel: 13 - m, zaehlt: stueck * (13 - m) / 12 }));
+      const gewichtet = anfang + zukaeufe.reduce((s, z) => s + z.zaehlt, 0);
       const vp = gewichtet * jeAnteil;
       const d = (depots[ordner] = depots[ordner] || { ordner, vp: 0, steuerpflichtig: 0, posten: [] });
-      d.vp += vp; d.steuerpflichtig += vp * (1 - tfI); d.posten.push({ isin, name, vp, jeAnteil, anteile: gewichtet, p0, p1, basis, dist });
+      d.vp += vp; d.steuerpflichtig += vp * (1 - tfI); d.posten.push({ isin, name, vp, jeAnteil, anteile: gewichtet, anfang, zukaeufe, p0, p1, basis, dist });
     }
     const satz = steuersatz(kist);
     const liste = Object.values(depots).filter((d) => d.vp >= 0.5).map((d) => ({ ...d, steuer: d.steuerpflichtig * satz })).sort((a, b) => b.vp - a.vp);
@@ -257,11 +260,11 @@
       const basis = p0 * basiszins * 0.7;
       const jeAnteil = Math.max(0, Math.min(basis, p0 * wachstum + dist12) - dist12);
       const rate = sparrate[ordner + '|' + isin] || 0; // € je Monat
-      const sparAnteile = rate > 0 ? Array.from({ length: 12 }, (_, m) => rate / (p0 * (1 + wachstum * m / 12)) * (12 - m - 1) / 12).reduce((a, b) => a + b, 0) : 0; // Kauf Anfang jedes Monats, ab Folgemonat gezählt
+      const sparAnteile = rate > 0 ? Array.from({ length: 12 }, (_, m) => rate / (p0 * (1 + wachstum * m / 12)) * (12 - m) / 12).reduce((a, b) => a + b, 0) : 0; // gleiche Regel wie oben: der Kaufmonat zählt mit
       const vp = (n + sparAnteile) * jeAnteil;
       const tfI = tf[isin] ?? teilfreistellung;
       const d = (depots[ordner] = depots[ordner] || { ordner, vp: 0, steuerpflichtig: 0, posten: [] });
-      d.vp += vp; d.steuerpflichtig += vp * (1 - tfI); d.posten.push({ isin, name, vp, jeAnteil, anteile: n, p0, basis, dist: dist12 });
+      d.vp += vp; d.steuerpflichtig += vp * (1 - tfI); d.posten.push({ isin, name, vp, jeAnteil, anteile: n, sparAnteile, p0, basis, dist: dist12 });
     }
     const satz = steuersatz(kist);
     const liste = Object.values(depots).filter((d) => d.vp >= 0.5).map((d) => ({ ...d, steuer: d.steuerpflichtig * satz })).sort((a, b) => b.vp - a.vp);
