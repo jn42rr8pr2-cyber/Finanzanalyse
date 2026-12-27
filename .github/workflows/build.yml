@@ -1,30 +1,58 @@
 name: Installer bauen
 
-# Nur auf Knopfdruck (Actions → Installer bauen → Run workflow) oder per Tag v*.
-# Windows und Mac laufen getrennt: Findet GitHub keinen Mac-Rechner, erscheint Windows trotzdem.
-# Den Mac-Installer dann mit „Re-run failed jobs“ nachholen, er kommt in dasselbe Release.
+# Alle 30 Minuten: baut nur, wenn im Release der aktuellen Version noch ein Installer fehlt, sonst endet der Lauf sofort.
+# Außerdem auf Knopfdruck (Actions → Installer bauen → Run workflow) oder per Tag v*.
+# Windows und Mac laufen getrennt: Findet GitHub keinen Mac-Rechner, erscheint Windows trotzdem,
+# und der Zeitplan versucht es für den Mac weiter.
 # Das Veröffentlichen wartet auf deine Freigabe (Environment „release“ mit Required reviewer).
 on:
   workflow_dispatch:
   push:
     tags: ['v*']
+  schedule:
+    - cron: '13,43 * * * *'
 
 permissions:
   contents: read
 
 jobs:
+  pruefen:
+    name: Was fehlt?
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.p.outputs.commit }}
+      windows: ${{ steps.p.outputs.windows }}
+      mac: ${{ steps.p.outputs.mac }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/installer-pruefen.sh > ergebnis.txt
+          cat ergebnis.txt >> "$GITHUB_OUTPUT"
+
   windows:
     name: Windows
+    needs: pruefen
+    if: needs.pruefen.outputs.windows == 'true'
     uses: ./.github/workflows/installer.yml
     with:
       os: windows-latest
+      commit: ${{ needs.pruefen.outputs.commit }}
     permissions:
       contents: write # nutzt nur der Release-Job
 
   mac:
     name: Mac
+    needs: pruefen
+    if: needs.pruefen.outputs.mac == 'true'
     uses: ./.github/workflows/installer.yml
     with:
       os: macos-latest
+      commit: ${{ needs.pruefen.outputs.commit }}
     permissions:
       contents: write # nutzt nur der Release-Job
