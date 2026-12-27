@@ -444,6 +444,15 @@
     for (const isin of Object.keys(r)) r[isin].sort((a, b) => a[0].localeCompare(b[0]));
     return r;
   }
+  // Bekannte Welt-ETFs für „Vergleichen mit …“ (thesaurierend, damit Ausschüttungen im Kurs stecken)
+  const VERGLEICHE = [
+    { isin: 'IE00B4L5Y983', name: 'MSCI World', etf: 'iShares Core' },
+    { isin: 'IE00B6R52259', name: 'MSCI ACWI', etf: 'iShares' },
+    { isin: 'LU3386643970', name: 'MSCI ACWI 2x gehebelt', etf: 'Scalable Xtrackers' },
+    { isin: 'IE00B5BMR087', name: 'S&P 500', etf: 'iShares Core' },
+    { isin: 'IE00BK5BQT80', name: 'FTSE All-World', etf: 'Vanguard' },
+    { isin: 'IE00BK5BR626', name: 'FTSE All-World High Dividend', etf: 'Vanguard' },
+  ];
   // Welche Kurse online geholt werden: jede ISIN ab erstem Kauf (bzw. ab letztem bekannten Online-Kurs)
   function kursAuftraege(bestand, heute = heuteIso()) {
     const erst = {};
@@ -451,6 +460,13 @@
     for (const p of bestand.bestaende) if (p.isin && p.datum && !erst[p.isin]) erst[p.isin] = p.datum;
     // Watchlist: ein Jahr Historie
     for (const w of (bestand.einst && bestand.einst.watchlist) || []) if (w.isin && !erst[w.isin]) erst[w.isin] = new Date(Date.parse(heute) - 366 * TAG).toISOString().slice(0, 10);
+    // Gewählter Vergleichswert: nur dieser eine, damit das Tageslimit für die eigenen Wertpapiere reicht
+    const vgl = bestand.einst && bestand.einst.vergleich;
+    if (vgl && VERGLEICHE.some((v) => v.isin === vgl)) {
+      const ab = bestand.trades.map((t) => t.datum).filter(Boolean).sort()[0];
+      const o = (bestand.online || {})[vgl];
+      if (ab && !(o && o.punkte && o.punkte.length)) erst[vgl] = ab; else if (!erst[vgl]) erst[vgl] = heute;
+    }
     const out = [];
     for (const [isin, d] of Object.entries(erst)) {
       if (isin !== 'BTC' && !/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(isin)) continue;
@@ -1056,5 +1072,5 @@
     };
   }
 
-  return { istAvd, mitSplits, splitVerdacht, uebertraege, neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION, kontostaende, fsaAusDokumenten };
+  return { VERGLEICHE, istAvd, mitSplits, splitVerdacht, uebertraege, neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION, kontostaende, fsaAusDokumenten };
 });

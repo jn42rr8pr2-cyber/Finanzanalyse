@@ -75,6 +75,15 @@
     return out;
   }
 
+  // Vergleichswert auf den Stichtagen einer Kurve. Fehlen frühere Kurse, beginnt er beim ersten bekannten Kurs auf Höhe der Kurve,
+  // statt bis dahin eine waagerechte Linie vorzutäuschen. kurve: [{datum, y}], Ergebnis: [{datum, y}]
+  function vergleichsLinie(reihe, isin, kurve) {
+    const l = reihe[isin] || []; if (!l.length) return [];
+    const ab = kurve.filter((p) => p.datum >= l[0][0]); if (ab.length < 2) return [];
+    const k0 = kursAm(reihe, isin, ab[0].datum);
+    return ab.map((p) => ({ datum: p.datum, y: ab[0].y * kursAm(reihe, isin, p.datum) / k0 }));
+  }
+
   // Zeitgewichtete Rendite (verkettet) über eine Wertreihe
   function twror(r) {
     let idx = 1; const verlauf = [{ datum: r[0] && r[0].datum, idx: 1 }];
@@ -322,5 +331,5 @@
   // Monate einer Periode (für Monatsbudgets)
   const monateIn = (p, art) => (art === 'jahr' ? 12 : art === 'quartal' ? 3 : 1);
 
-  return { zeitraum, stichtage, wertReihe, twror, izf, kennzahlen, jahresrenditen, assetklasse, istFonds, tfStandard, brutto, topFlop, tagesaenderung, dividenden, vorabpauschale, vpPrognose, steuersatz, freibetragGenutzt, budgetPerioden, periodeVon, periodenFolge, verschiebe, monateIn, kursAm, INFLATION, BASISZINS, inflationJahr, plusTage };
+  return { vergleichsLinie, zeitraum, stichtage, wertReihe, twror, izf, kennzahlen, jahresrenditen, assetklasse, istFonds, tfStandard, brutto, topFlop, tagesaenderung, dividenden, vorabpauschale, vpPrognose, steuersatz, freibetragGenutzt, budgetPerioden, periodeVon, periodenFolge, verschiebe, monateIn, kursAm, INFLATION, BASISZINS, inflationJahr, plusTage };
 });

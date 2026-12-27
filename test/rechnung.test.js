@@ -213,3 +213,16 @@ test('Kinder-Depot: Inhaber des Ordners belegt die steuerliche Zuordnung vor, de
   b.konten = []; delete b.kinder[0].steuerMir;
   assert.strictEqual(zu()[0], false); // kein Inhaber eingetragen: wie bisher
 });
+
+test('Vergleichswert: nur der gewählte wird geholt, und er beginnt beim ersten bekannten Kurs', () => {
+  const b = K.neuerBestand(); b.trades = [T({ typ: 'kauf', datum: '2024-02-01', stueck: 1, betrag: -100 })];
+  const sp = 'IE00B5BMR087';
+  assert.ok(!K.kursAuftraege(b, '2026-12-27').some((a) => a.isin === sp));
+  b.einst.vergleich = sp;
+  assert.deepStrictEqual(K.kursAuftraege(b, '2026-12-27').find((a) => a.isin === sp), { isin: sp, von: '2024-02-01' });
+  b.online = { [sp]: { punkte: [['2026-12-20', 500]], stand: '2026-12-20T10:00:00Z' } };
+  assert.strictEqual(K.kursAuftraege(b, '2026-12-27').find((a) => a.isin === sp).von, '2026-12-13');
+  const kurve = [['2026-01-01', 1000], ['2026-06-01', 1200], ['2026-12-01', 1300]].map(([datum, y]) => ({ datum, y }));
+  assert.deepStrictEqual(A.vergleichsLinie({ X: [['2026-06-01', 50], ['2026-12-01', 60]] }, 'X', kurve), [{ datum: '2026-06-01', y: 1200 }, { datum: '2026-12-01', y: 1440 }]);
+  assert.deepStrictEqual(A.vergleichsLinie({}, 'X', kurve), []);
+});
