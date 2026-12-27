@@ -264,10 +264,11 @@ function steuerKontext() {
   const jahr = +R.heute.slice(0, 4);
   // Depots, die auf die Steuer einer anderen Person laufen, lassen sich ausblenden
   const ausgeblendet = new Set(st.ausgeblendet || []);
-  const alle = [...new Set([...R.depotTrades.map((t) => t.ordner), ...Object.keys(B.einst.fsa || {})])].filter((o) => o !== 'BSDEX');
-  const trades = R.depotTrades.filter((t) => !ausgeblendet.has(t.ordner));
-  const verkaeufe = (R.verkaeufe || []).filter((v) => !ausgeblendet.has(v.ordner));
-  const positionen = R.positionen.filter((p) => !ausgeblendet.has(p.ordner));
+  const alle = [...new Set([...R.depotTrades.map((t) => t.ordner), ...Object.keys(B.einst.fsa || {})])].filter((o) => o !== 'BSDEX' && !Kern.istAvd(B, o));
+  const zaehlt = (x) => !ausgeblendet.has(x.ordner) && !Kern.istAvd(B, x.ordner); // Altersvorsorgedepot: in der Ansparphase steuerfrei
+  const trades = R.depotTrades.filter(zaehlt);
+  const verkaeufe = (R.verkaeufe || []).filter(zaehlt);
+  const positionen = R.positionen.filter(zaehlt);
   const opt = { teilfreistellung: 0.3, tf: st.tf || {}, kist: (st.kirchensteuer || 0) / 100, endFaktor: 1 + (st.vpRest || 0) };
   const vp = Analyse.vorabpauschale(trades, R.reihe, jahr, R.heute, opt);
   const vpVor = Analyse.vorabpauschale(trades, R.reihe, jahr - 1, R.heute, opt);

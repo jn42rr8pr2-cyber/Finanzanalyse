@@ -145,6 +145,15 @@ test('Automatische Sicherung: eine Datei pro Tag, alte weg, fremde Dateien bleib
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('Altersvorsorgedepot: am Ordnernamen erkannt, zählt zum Depot', () => {
+  const b = K.neuerBestand();
+  const kauf = (o) => ({ ...datei(o, [T({ ordner: o, typ: 'kauf', datum: '2027-01-04', stueck: 10, betrag: -1000 })]), ordner: o, bank: 'Scalable Capital' });
+  K.uebernehme(b, [kauf('Scalable AVD'), kauf('Altersvorsorgedepot'), kauf('Scalable')]);
+  assert.deepStrictEqual(['Scalable AVD', 'Altersvorsorgedepot', 'Scalable'].map((o) => K.istAvd(b, o)), [true, true, false]);
+  const R = K.berechne(b, '2027-01-31');
+  assert.strictEqual(R.depotTrades.length, 3); nah(R.gesamt.einstand, 3000);
+});
+
 test('Vorabpauschale: Zukäufe im Jahr zählen nach Kaufmonat und sind einzeln ausgewiesen', () => {
   const monat = (m) => `2026-${String(m).padStart(2, '0')}-05`;
   const tr = [T({ typ: 'kauf', datum: '2025-06-02', stueck: 100, betrag: -9000 }), ...Array.from({ length: 12 }, (_, i) => T({ typ: 'kauf', datum: monat(i + 1), stueck: 10, betrag: -1000 }))];

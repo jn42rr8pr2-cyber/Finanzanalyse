@@ -234,8 +234,8 @@ function steuerOpt(p) {
   };
 }
 function renderVerkauf() {
-  const alle = [...R.positionen.map((p) => ({ ...p, gruppe: 'Depot' })), ...R.kinder.flatMap((k) => k.positionen.map((p) => ({ ...p, gruppe: 'Kind ' + k.name })))].filter((p) => p.stueck > 1e-6);
-  if (!alle.length) return leer('Keine Bestände vorhanden.');
+  const alle = [...R.positionen.map((p) => ({ ...p, gruppe: 'Depot' })), ...R.kinder.flatMap((k) => k.positionen.map((p) => ({ ...p, gruppe: 'Kind ' + k.name })))].filter((p) => p.stueck > 1e-6 && !Kern.istAvd(B, p.ordner));
+  if (!alle.length) return leer('Keine Bestände vorhanden (Altersvorsorgedepots werden hier nicht simuliert).');
   const key = (p) => p.gruppe + '|' + p.ordner + '|' + p.isin;
   const p = alle.find((x) => key(x) === ui.vkPos) || alle[0];
   ui.vkPos = key(p);
@@ -518,7 +518,7 @@ function renderRegeln() {
 // Einstellungen
 // ======================================================================
 function renderEinst() {
-  const typen = { depot: 'Depot-Auswertung', kinder: 'Kinder-Depots', giro: 'Girokonto (Budget)', karte: 'Kreditkarten (Budget)', aus: 'nicht auswerten' };
+  const typen = { depot: 'Depot-Auswertung', avd: 'Altersvorsorgedepot (AVD)', kinder: 'Kinder-Depots', giro: 'Girokonto (Budget)', karte: 'Kreditkarten (Budget)', aus: 'nicht auswerten' };
   let h = karte('Finanzen-Ordner', `<p>${esc(B.ordner || '(nicht gewählt)')} <button id="ordnerWahl">Ordner wählen …</button></p><p class="small muted">Je Konto ein Unterordner. Beim Einlesen werden nur neue oder geänderte Dateien gelesen (Änderungsdatum). Doppelt abgelegte Dateien wie „(1)“ werden am Inhalt erkannt.</p>`);
   h += karte('Konten und Depots (Unterordner)', `<table class="katliste"><tr><th>Unterordner</th><th>Anzeigename</th><th>Auswertung</th><th>Zusammenfassen als</th><th>Inhaber</th></tr>
     ${B.konten.map((k, i) => `<tr><td><input data-konto="${i}" data-f="ordner" value="${esc(k.ordner)}"></td><td><input data-konto="${i}" data-f="name" value="${esc(k.name)}"></td><td><select data-konto="${i}" data-f="typ">${Object.entries(typen).map(([a, t]) => `<option value="${a}"${k.typ === a ? ' selected' : ''}>${t}</option>`).join('')}</select></td><td><input data-konto="${i}" data-f="gruppe" value="${esc(k.gruppe || '')}"></td><td><input data-konto="${i}" data-f="inhaber" value="${esc(k.inhaber || '')}"></td></tr>`).join('')}</table>
