@@ -265,6 +265,18 @@ handle('sicherung-laden', async (titel) => {
   return JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8'));
 });
 
+// Alte Kurse als CSV (einmaliger Import), nur lesen
+handle('kursdateien-laden', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Alte Kurse importieren', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Kursdatei', extensions: ['csv', 'txt'] }] });
+  if (r.canceled) return [];
+  return r.filePaths.slice(0, 30).map((p) => {
+    const name = path.basename(p);
+    if (fs.statSync(p).size > 5 * 1024 * 1024) return { name, fehler: 'Datei ist größer als 5 MB.' };
+    const bytes = fs.readFileSync(p); const text = bytes.toString('utf8');
+    return { name, text: text.includes('\uFFFD') ? bytes.toString('latin1') : text };
+  });
+});
+
 // ---------- Kurse online (eigene Sitzung, nur die Kursdienste erlaubt) ----------
 const { holeKurse, sucheWertpapier } = require('./src/kurse-online');
 const ERLAUBT = /^https:\/\/(eodhd\.com|api\.kraken\.com)\//i;

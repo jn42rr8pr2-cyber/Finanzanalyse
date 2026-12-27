@@ -57,7 +57,7 @@ function renderUebersicht() {
   const kl = Object.entries(klassen).sort((a, b) => b[1] - a[1]);
   const modus = ui.uModus || 'vermoegen';
   let h = `<div class="card"><div class="toolbar"><div class="seg"><button class="${modus === 'vermoegen' ? 'on' : ''}" data-umodus="vermoegen">Vermögen</button><button class="${modus === 'rendite' ? 'on' : ''}" data-umodus="rendite">Rendite</button></div><span class="spacer"></span>${zrLeiste()}
-    <select id="uVergleich"><option value="">Vergleichen mit …</option>${pos.filter((p) => p.klasse === 'ETF' || p.klasse === 'Krypto').map((p) => `<option value="${esc(p.isin)}"${ui.vergleich === p.isin ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
+    ${vergleichWahl(pos)}</div>${vergleichHinweis(k.reihe)}
     <div class="gross">${modus === 'vermoegen' ? `${eur(gesamt, true)} <span class="${vz(ertragGesamt)} klein">${ertragGesamt >= 0 ? '+' : ''}${eur(ertragGesamt, true)}</span>` : `<span class="${vz(k.twror)}">${pct(k.twror)}</span> <span class="klein muted">zeitgewichtet (TWROR)</span>`}</div>
     <div class="small muted">${modus === 'vermoegen' ? `Gesamtvermögen (Depots ${eur(depotwert, true)} + Konten ${eur(cash, true)}) · Gewinn im Zeitraum` : `IZF ${pct(k.izf)} p. a. im Zeitraum`}</div>
     <div id="chUeb"></div></div>`;
@@ -103,11 +103,11 @@ function renderUebersicht() {
       const kontoAm = (d) => konten.reduce((s, x) => { let v = null; for (const p of x.verlauf) if (p.datum <= d) v = p.saldo; return s + (v ?? 0); }, 0);
       const serien = [{ name: 'Vermögen', farbe: 'var(--s1)', punkte: r.map((p) => ({ x: Date.parse(p.datum), y: p.wert + kontoAm(p.datum) })) },
         { name: 'investiert', farbe: 'var(--s0)', stufe: true, punkte: r.map((p) => ({ x: Date.parse(p.datum), y: p.netto + kontoAm(p.datum) })) }];
-      if (ui.vergleich) { const v = vergleichsReihe(ui.vergleich, r, k.twrorVerlauf); serien.push({ name: 'Vergleich: ' + (pos.find((p) => p.isin === ui.vergleich) || {}).name, farbe: 'var(--s2)', gestrichelt: true, punkte: v.map((p, i) => ({ x: p.x, y: p.idx * (r[0].wert + kontoAm(r[0].datum)) })) }); }
+      vergleichSerie(serien, r.map((p) => ({ datum: p.datum, y: p.wert + kontoAm(p.datum) })), (y) => y);
       Charts.linie($('chUeb'), { serien, format: (v, kurz) => (kurz ? eurK(v) : eur(v, true)), hoehe: 300 });
     } else {
       const serien = [{ name: 'Rendite (TWROR)', farbe: 'var(--s1)', punkte: k.twrorVerlauf.map((p) => ({ x: Date.parse(p.datum), y: p.idx - 1 })) }];
-      if (ui.vergleich) serien.push({ name: 'Vergleich: ' + (pos.find((p) => p.isin === ui.vergleich) || {}).name, farbe: 'var(--s2)', gestrichelt: true, punkte: vergleichsReihe(ui.vergleich, r).map((p) => ({ x: p.x, y: p.idx - 1 })) });
+      vergleichSerie(serien, k.twrorVerlauf.map((p) => ({ datum: p.datum, y: p.idx })), (y) => y - 1);
       Charts.linie($('chUeb'), { serien, format: (v) => pct(v), hoehe: 300 });
     }
     Charts.ring($('chKlassen'), { teile: kl.map(([n, w]) => ({ name: n, wert: w, farbe: KLASSEN_FARBE[n] || GRAU })), format: (v) => eur(v, true), mitte: eurK(gesamt) });
@@ -121,10 +121,66 @@ function monatName(p, kurz) {
   if (/Q/.test(p)) return kurz ? `${p.slice(5)}/${p.slice(2, 4)}` : `${p.slice(5)}. Quartal ${p.slice(0, 4)}`.replace('Q', '');
   return p;
 }
-// Kursreihe eines Vergleichswerts als Index (Start = 1) auf den Stichtagen
-function vergleichsReihe(isin, r) {
-  const k0 = Analyse.kursAm(R.reihe, isin, r[0].datum) || 1;
-  return r.map((p) => ({ x: Date.parse(p.datum), idx: (Analyse.kursAm(R.reihe, isin, p.datum) || k0) / k0 }));
+// Vergleichswert: bekannte Welt-ETFs oder ein Wertpapier aus dem Depot
+const vergleichName = (isin) => { const v = Kern.VERGLEICHE.find((x) => x.isin === isin); return v ? v.name : (R.wertpapiere.find((p) => p.isin === isin) || {}).name || isin; };
+function vergleichWahl(pos) {
+  const wahl = B.einst.vergleich || '';
+  const opt = (isin, text) => `<option value="${esc(isin)}"${wahl === isin ? ' selected' : ''}>${esc(text)}</option>`;
+  const eigene = pos.filter((p) => (p.klasse === 'ETF' || p.klasse === 'Krypto') && !Kern.VERGLEICHE.some((v) => v.isin === p.isin));
+  return `<select id="uVergleich"><option value="">Vergleichen mit …</option><optgroup label="Bekannte Welt-ETFs">${Kern.VERGLEICHE.map((v) => opt(v.isin, `${v.name} (${v.etf})`)).join('')}</optgroup>${eigene.length ? `<optgroup label="Aus deinen Depots">${eigene.map((p) => opt(p.isin, p.name)).join('')}</optgroup>` : ''}</select>`;
+}
+function vergleichHinweis(r) {
+  const isin = B.einst.vergleich; if (!isin || !r.length) return '';
+  const l = R.reihe[isin] || []; const fehler = ((B.kurseOnline || {}).fehler || {})[isin];
+  const text = ui.vglLaedt === isin ? 'Kurse für den Vergleich werden geholt …'
+    : !l.length ? `Noch keine Kurse für ${vergleichName(isin)}. ${fehler ? fehler + '.' : 'Sie kommen mit „Kurse aktualisieren“.'}`
+      : l[0][0] > r[0].datum ? `${vergleichName(isin)}: Kurse erst ab ${dat(l[0][0])} vorhanden, der Vergleich beginnt dort.` : '';
+  const knopf = ui.vglLaedt !== isin && isin !== 'BTC' && (!l.length || l[0][0] > r[0].datum) ? ' <button class="link" data-kursimport="1">Alte Kurse importieren …</button>' : '';
+  return text ? `<div class="small muted">${esc(text)}${knopf}</div>` : '';
+}
+function vergleichSerie(serien, kurve, y) {
+  const isin = B.einst.vergleich; if (!isin) return;
+  const v = Analyse.vergleichsLinie(R.reihe, isin, kurve);
+  if (v.length) serien.push({ name: 'Vergleich: ' + vergleichName(isin), farbe: 'var(--s2)', gestrichelt: true, punkte: v.map((p) => ({ x: Date.parse(p.datum), y: y(p.y) })) });
+}
+// Einmaliger Import alter Kurse: je Datei das Wertpapier bestätigen (ISIN aus Name oder Inhalt vorbelegt)
+async function kurseImportieren() {
+  let dateien; try { dateien = await call('kursdateien-laden'); } catch (e) { toast(e.message); return; }
+  if (!dateien || !dateien.length) return;
+  const papiere = new Map(Kern.VERGLEICHE.map((v) => [v.isin, `${v.name} (${v.etf})`]));
+  for (const p of [...R.wertpapiere, ...R.kinder.flatMap((k) => k.positionen), ...(B.einst.watchlist || [])]) if (p.isin && p.isin !== 'BTC' && !papiere.has(p.isin)) papiere.set(p.isin, p.name || p.isin);
+  const bericht = [];
+  for (const f of dateien) {
+    try {
+      if (f.fehler) throw new Error(f.fehler);
+      const punkte = Kern.kurseAusCsv(f.text);
+      const vor = [...papiere.keys()].find((i) => f.name.includes(i)) || [...papiere.keys()].find((i) => f.text.slice(0, 2000).includes(i)) || B.einst.vergleich;
+      const w = await dialog(`<h2>Kurse zuordnen</h2><p>${esc(f.name)}: ${punkte.length} Kurse, ${dat(punkte[0][0])} bis ${dat(punkte[punkte.length - 1][0])}, zuletzt ${eur(punkte[punkte.length - 1][1])}</p><p><label>Wertpapier <select name="isin">${[...papiere].map(([i, n]) => `<option value="${esc(i)}"${i === vor ? ' selected' : ''}>${esc(n)} · ${esc(i)}</option>`).join('')}</select></label></p><p class="small muted">Die Kurse müssen in Euro sein.</p>`, [['Überspringen', null], ['Importieren', 'form', true]]);
+      if (!w) continue;
+      const e = Kern.importiereKurse(B, w.isin, punkte);
+      bericht.push(`${papiere.get(w.isin)}: ${e.neu} neue Kurse ab ${dat(e.von)}${e.geprueft ? '' : ' (Höhe nicht prüfbar, noch keine EODHD-Kurse)'}`);
+    } catch (e) { bericht.push(`${f.name}: ${e.message}`); }
+  }
+  if (!bericht.length) return;
+  geaendert(); render();
+  await dialog(`<h2>Alte Kurse</h2>${bericht.map((x) => `<p>${esc(x)}</p>`).join('')}`);
+}
+// Kurse nur für den gewählten Vergleichswert holen (EODHD), die übrigen Meldungen des letzten Abrufs bleiben stehen
+async function vergleichHolen(isin) {
+  const heute = new Date().toISOString().slice(0, 10);
+  const auftrag = B.einst.online === false ? null : Kern.kursAuftraege(B, heute).find((a) => a.isin === isin);
+  if (!auftrag) return;
+  ui.vglLaedt = isin; render();
+  try {
+    const erg = await call('kurse-online', [auftrag], heute, { key: B.einst.eodhdKey || '', symbole: B.einst.symbole || {} });
+    const alt = B.kurseOnline || {}; const fehler = { ...(alt.fehler || {}) }; delete fehler[isin];
+    B.einst.symbole = { ...(B.einst.symbole || {}), ...(erg.symbole || {}) };
+    Kern.uebernehmeKurse(B, erg);
+    B.kurseOnline = { stand: alt.stand || B.kurseOnline.stand, fehler: { ...fehler, ...(erg.fehler || {}) } };
+    geaendert();
+  } catch (e) { toast('Vergleich: ' + e.message); }
+  if (ui.vglLaedt === isin) ui.vglLaedt = null;
+  render();
 }
 
 // ======================================================================
@@ -623,7 +679,7 @@ function finanzenInit() {
   });
   main.addEventListener('change', (e) => {
     const d = e.target.dataset || {};
-    if (e.target.id === 'uVergleich') { ui.vergleich = e.target.value; return render(); }
+    if (e.target.id === 'uVergleich') { B.einst.vergleich = e.target.value; geaendert(false); render(); vergleichHolen(e.target.value); return; }
     if (e.target.id === 'posSort') { ui.posSort = e.target.value; return render(); }
     if (d.posaus) { ui.posAus = { ...(ui.posAus || {}), [d.posaus]: !e.target.checked }; return render(); }
     if (d.geb) { const st = (B.einst.steuer = B.einst.steuer || {}); const g = { ...gebuehrModell(d.geb) }; const v = zahlDe(e.target.value); g[d.feld] = Number.isFinite(v) ? v : 0; st.gebuehren = { ...(st.gebuehren || {}), [d.geb]: g }; geaendert(false); return render(); }
