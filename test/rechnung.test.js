@@ -226,3 +226,17 @@ test('Vergleichswert: nur der gewählte wird geholt, und er beginnt beim ersten 
   assert.deepStrictEqual(A.vergleichsLinie({ X: [['2026-06-01', 50], ['2026-12-01', 60]] }, 'X', kurve), [{ datum: '2026-06-01', y: 1200 }, { datum: '2026-12-01', y: 1440 }]);
   assert.deepStrictEqual(A.vergleichsLinie({}, 'X', kurve), []);
 });
+
+test('Alte Kurse aus CSV: deutsches und englisches Format, danach holt EODHD nur neue Tage', () => {
+  assert.deepStrictEqual(K.kurseAusCsv('Datum;Eröffnung;Hoch;Tief;Schluss;Volumen\n03.01.2022;1.000,1;1;1;1.080,50;5\n04.01.2022;1;1;1;1.081,00;5'), [['2022-01-03', 1080.5], ['2022-01-04', 1081]]);
+  assert.deepStrictEqual(K.kurseAusCsv('Date,Open,High,Low,Close,Volume\r\n2022-01-04,1,1,1,80.123,9\r\n2022-01-03,1,1,1,80.5,9\r\n'), [['2022-01-03', 80.5], ['2022-01-04', 80.123]]);
+  assert.deepStrictEqual(K.kurseAusCsv('"Datum","Zuletzt","Eröffn."\n"03.01.2022","80,50","79,00"'), [['2022-01-03', 80.5]]);
+  assert.throws(() => K.kurseAusCsv('a;b\n1;2'), /Spalten/);
+  const sp = 'IE00B5BMR087'; const b = K.neuerBestand(); b.einst.vergleich = sp; b.trades = [T({ typ: 'kauf', datum: '2021-02-01', stueck: 1, betrag: -100 })];
+  b.online = { [sp]: { quelle: 'Xetra', punkte: [['2026-01-05', 100], ['2026-12-23', 120]] } };
+  const e = K.importiereKurse(b, sp, [['2022-01-03', 60], ['2026-01-05', 100.4]]);
+  assert.strictEqual(e.neu, 1); assert.deepStrictEqual(b.online[sp].punkte[1], ['2026-01-05', 100]); // vorhandener Tag bleibt
+  assert.strictEqual(K.kursAuftraege(b, '2026-12-27').find((a) => a.isin === sp).von, '2026-12-16');
+  assert.throws(() => K.importiereKurse(b, sp, [['2022-01-04', 70], ['2026-01-05', 117]]), /passen nicht/); // US-Dollar
+  assert.strictEqual(b.online[sp].punkte.length, 3);
+});

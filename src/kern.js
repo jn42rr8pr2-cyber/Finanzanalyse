@@ -495,6 +495,44 @@
     bestand.kurseOnline = { stand: jetzt, fehler: erg.fehler || {} };
     if (erg.dividenden && Object.keys(erg.dividenden).length) bestand.divDaten = { stand: jetzt, daten: { ...((bestand.divDaten && bestand.divDaten.daten) || {}), ...erg.dividenden } };
   }
+  // Kursdatei (CSV von onvista, Stooq, Börsen …) lesen: Spalten für Datum und Schlusskurs werden am Kopf erkannt
+  function kurseAusCsv(text) {
+    const zeilen = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).filter((z) => z.trim());
+    const teile = (z, tr) => { const o = []; let f = ''; let q = false; for (const c of z) { if (c === '"') q = !q; else if (c === tr && !q) { o.push(f.trim()); f = ''; } else f += c; } o.push(f.trim()); return o; };
+    let kopf = -1; let tr = ';'; let iD = -1; let iK = -1;
+    for (let i = 0; i < Math.min(zeilen.length, 30) && kopf < 0; i++) for (const t of [';', '\t', ',']) {
+      const k = teile(zeilen[i], t).map((x) => x.toLowerCase()); if (k.length < 2) continue;
+      const d = k.findIndex((x) => /^(datum|date|<date>|tag|zeit|time)/.test(x));
+      const s = [/^(schluss|close|<close>|schlu)/, /^(zuletzt|letzter|last|price|kurs|nav)/].map((re) => k.findIndex((x) => re.test(x))).find((x) => x >= 0);
+      if (d >= 0 && s != null) { kopf = i; tr = t; iD = d; iK = s; break; }
+    }
+    if (kopf < 0) throw new Error('Keine Spalten für Datum und Schlusskurs gefunden.');
+    const roh = zeilen.slice(kopf + 1).map((z) => teile(z, tr)).filter((z) => z[iD] && z[iK]);
+    const komma = roh.some((z) => z[iK].includes(',') && !/,\d{3}\./.test(z[iK])); // deutsches Format: Komma trennt die Dezimalen
+    const wert = (x) => parseFloat(x.replace(/[^\d.,-]/g, '').replace(komma ? /\./g : /,/g, '').replace(',', '.'));
+    const tag = (x) => {
+      let m = x.match(/^(\d{4})-?(\d{2})-?(\d{2})/); if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+      m = x.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})\b/); if (!m) return null;
+      return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    };
+    const p = new Map();
+    for (const z of roh) { const d = tag(z[iD]); const k = wert(z[iK]); if (d && !Number.isNaN(Date.parse(d)) && k > 0) p.set(d, k); }
+    if (!p.size) throw new Error('Keine Kurse in der Datei gefunden.');
+    return [...p.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }
+  // Alte Kurse einmalig ergänzen; schon vorhandene Tage bleiben. Passt die Höhe nicht (anderes Papier, US-Dollar), wird nichts übernommen.
+  function importiereKurse(bestand, isin, punkte) {
+    const alt = (bestand.online || {})[isin] || { quelle: 'CSV-Import', punkte: [] };
+    const da = new Map(alt.punkte);
+    const nah = (d) => { for (let i = 0; i <= 7; i++) for (const v of [i, -i]) { const x = da.get(new Date(Date.parse(d) + v * TAG).toISOString().slice(0, 10)); if (x) return x; } return null; };
+    const gleich = punkte.filter(([d]) => da.has(d)).map(([d, k]) => k / da.get(d));
+    const q = (gleich.length ? gleich : punkte.map(([d, k]) => { const x = nah(d); return x ? k / x : null; }).filter(Boolean)).sort((a, b) => a - b);
+    const mitte = q.length ? q[Math.floor(q.length / 2)] : null;
+    if (mitte != null && Math.abs(mitte - 1) > (gleich.length ? 0.03 : 0.1)) throw new Error(`Die Kurse passen nicht zu den vorhandenen (im Mittel ${Math.round((mitte - 1) * 1000) / 10} % Abweichung). Anderes Wertpapier oder andere Währung?`.replace('.', ','));
+    let neu = 0; for (const [d, k] of punkte) if (!da.has(d)) { da.set(d, k); neu++; }
+    bestand.online = { ...(bestand.online || {}), [isin]: { ...alt, punkte: [...da.entries()].sort((a, b) => a[0].localeCompare(b[0])) } };
+    return { neu, von: punkte[0][0], bis: punkte[punkte.length - 1][0], geprueft: mitte != null };
+  }
   const kursAm = (reihe, isin, datum) => { const l = reihe[isin] || []; let k = null; for (const [d, v] of l) { if (d <= datum) k = v; else break; } return k ?? (l[0] ? l[0][1] : null); };
 
   // ------------------------------------------------------------------
@@ -1072,5 +1110,5 @@
     };
   }
 
-  return { VERGLEICHE, istAvd, mitSplits, splitVerdacht, uebertraege, neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION, kontostaende, fsaAusDokumenten };
+  return { VERGLEICHE, kurseAusCsv, importiereKurse, istAvd, mitSplits, splitVerdacht, uebertraege, neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION, kontostaende, fsaAusDokumenten };
 });

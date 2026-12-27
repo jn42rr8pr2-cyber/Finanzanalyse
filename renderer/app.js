@@ -531,6 +531,7 @@ function renderEinst() {
   const syms = B.einst.symbole || {};
   h += karte('Kurse online', `<p><label><input type="checkbox" id="onlineKurse" ${B.einst.online !== false ? 'checked' : ''}> Kurse beim Start (einmal am Tag) und per Knopf abrufen</label></p>
     <p>EODHD-Schlüssel: <input id="eodhdKey" type="password" value="${esc(B.einst.eodhdKey || '')}" style="width:280px" placeholder="API-Token von eodhd.com"></p>
+    <p><button data-kursimport="1">Alte Kurse importieren (CSV) …</button> <span class="small muted">Einmalig für die Zeit vor dem kostenlosen EODHD-Jahr, z. B. von onvista (Historische Kurse › Download als CSV, Handelsplatz Xetra). Neue Tageskurse kommen danach weiter über EODHD.</span></p>
     <p class="small muted">Kostenlos anlegen auf eodhd.com (Registrieren › Dashboard › API-Token). Der kostenlose Tarif erlaubt 20 Abrufe am Tag und etwa ein Jahr Kursverlauf. Kurse kommen von der Börse Frankfurt, sonst von Xetra. Bitcoin kommt ohne Schlüssel von Kraken. Gesendet werden nur ISINs bzw. Kürzel, keine Beträge oder Bestände.</p>
     ${Object.keys(syms).length ? `<table class="katliste"><tr><th>ISIN</th><th>Kürzel bei EODHD</th></tr>${Object.entries(syms).map(([i, v]) => `<tr><td>${esc(i)}</td><td><input data-sym="${esc(i)}" value="${esc(v)}"></td></tr>`).join('')}</table><p class="small muted">Kürzel ändern, z. B. EUNL.XETRA statt EUNL.F. Leeren = neu suchen.</p>` : ''}`);
   h += karte('Hebel-ETFs', `<p><input id="hebel" value="${esc(B.hebel.join(', '))}" style="width:400px"> <span class="small muted">ISINs, die als Hebel-ETF markiert werden</span></p>`);
@@ -604,6 +605,7 @@ $('main').addEventListener('click', async (e) => {
   if (e.target.id === 'regelNeu') { B.regeln.push({ id: 'r' + Date.now(), muster: '', kategorie: 'Sonstiges' }); geaendert(false); return render(); }
   if (e.target.id === 'regelnStandard') { if (await dialog('<p>Alle Regeln durch die Standardregeln ersetzen?</p>', [['Abbrechen', false], ['Ersetzen', true, true]])) { B.regeln = Kern.REGELN.map((r, i) => ({ id: 'r' + i, ...r })); geaendert(); render(); } return; }
   if (e.target.id === 'katNeu') { B.kategorien.push({ name: 'Neue Kategorie', art: 'ausgabe' }); geaendert(false); return render(); }
+  if (d.kursimport) return kurseImportieren();
   if (e.target.id === 'kontoNeu') { B.konten.push({ ordner: '', name: '', typ: 'depot', gruppe: '' }); geaendert(false); return render(); }
   if (d.kindweg != null) { B.kinder.splice(+d.kindweg, 1); geaendert(); return render(); }
   if (e.target.id === 'kindNeu') { B.kinder.push({ name: '', ordner: '', isin: '' }); geaendert(false); return render(); }

@@ -135,12 +135,35 @@ function vergleichHinweis(r) {
   const text = ui.vglLaedt === isin ? 'Kurse für den Vergleich werden geholt …'
     : !l.length ? `Noch keine Kurse für ${vergleichName(isin)}. ${fehler ? fehler + '.' : 'Sie kommen mit „Kurse aktualisieren“.'}`
       : l[0][0] > r[0].datum ? `${vergleichName(isin)}: Kurse erst ab ${dat(l[0][0])} vorhanden, der Vergleich beginnt dort.` : '';
-  return text ? `<div class="small muted">${esc(text)}</div>` : '';
+  const knopf = ui.vglLaedt !== isin && isin !== 'BTC' && (!l.length || l[0][0] > r[0].datum) ? ' <button class="link" data-kursimport="1">Alte Kurse importieren …</button>' : '';
+  return text ? `<div class="small muted">${esc(text)}${knopf}</div>` : '';
 }
 function vergleichSerie(serien, kurve, y) {
   const isin = B.einst.vergleich; if (!isin) return;
   const v = Analyse.vergleichsLinie(R.reihe, isin, kurve);
   if (v.length) serien.push({ name: 'Vergleich: ' + vergleichName(isin), farbe: 'var(--s2)', gestrichelt: true, punkte: v.map((p) => ({ x: Date.parse(p.datum), y: y(p.y) })) });
+}
+// Einmaliger Import alter Kurse: je Datei das Wertpapier bestätigen (ISIN aus Name oder Inhalt vorbelegt)
+async function kurseImportieren() {
+  let dateien; try { dateien = await call('kursdateien-laden'); } catch (e) { toast(e.message); return; }
+  if (!dateien || !dateien.length) return;
+  const papiere = new Map(Kern.VERGLEICHE.map((v) => [v.isin, `${v.name} (${v.etf})`]));
+  for (const p of [...R.wertpapiere, ...R.kinder.flatMap((k) => k.positionen), ...(B.einst.watchlist || [])]) if (p.isin && p.isin !== 'BTC' && !papiere.has(p.isin)) papiere.set(p.isin, p.name || p.isin);
+  const bericht = [];
+  for (const f of dateien) {
+    try {
+      if (f.fehler) throw new Error(f.fehler);
+      const punkte = Kern.kurseAusCsv(f.text);
+      const vor = [...papiere.keys()].find((i) => f.name.includes(i)) || [...papiere.keys()].find((i) => f.text.slice(0, 2000).includes(i)) || B.einst.vergleich;
+      const w = await dialog(`<h2>Kurse zuordnen</h2><p>${esc(f.name)}: ${punkte.length} Kurse, ${dat(punkte[0][0])} bis ${dat(punkte[punkte.length - 1][0])}, zuletzt ${eur(punkte[punkte.length - 1][1])}</p><p><label>Wertpapier <select name="isin">${[...papiere].map(([i, n]) => `<option value="${esc(i)}"${i === vor ? ' selected' : ''}>${esc(n)} · ${esc(i)}</option>`).join('')}</select></label></p><p class="small muted">Die Kurse müssen in Euro sein.</p>`, [['Überspringen', null], ['Importieren', 'form', true]]);
+      if (!w) continue;
+      const e = Kern.importiereKurse(B, w.isin, punkte);
+      bericht.push(`${papiere.get(w.isin)}: ${e.neu} neue Kurse ab ${dat(e.von)}${e.geprueft ? '' : ' (Höhe nicht prüfbar, noch keine EODHD-Kurse)'}`);
+    } catch (e) { bericht.push(`${f.name}: ${e.message}`); }
+  }
+  if (!bericht.length) return;
+  geaendert(); render();
+  await dialog(`<h2>Alte Kurse</h2>${bericht.map((x) => `<p>${esc(x)}</p>`).join('')}`);
 }
 // Kurse nur für den gewählten Vergleichswert holen (EODHD), die übrigen Meldungen des letzten Abrufs bleiben stehen
 async function vergleichHolen(isin) {

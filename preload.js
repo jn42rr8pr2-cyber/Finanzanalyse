@@ -26,6 +26,7 @@ const ERLAUBT = new Set([
   'text-speichern',
   'sicherung-laden',
   'kurse-online',
+  'kursdateien-laden',
   'asset-suche',
   'standard-ordner',
   'ordner-waehlen',
