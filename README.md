@@ -6,7 +6,7 @@ Desktop-Programm (Windows/Mac) für Budget- und Depotanalyse aus den PDF-/CSV-Un
 - Unterlagen: ein Finanzen-Ordner mit je einem Unterordner pro Konto. Beim Einlesen werden nur neue oder geänderte Dateien gelesen.
 - Persönliche Voreinstellungen (Konten, Kinder, Regeln) werden unter Einstellungen › Voreinstellungen geladen und sind nicht Teil dieses Repos.
 
-Installer: unter Releases (bei jedem Push gebaut).
+Installer: unter Releases. Gebaut auf Knopfdruck (Actions › Installer bauen), Windows und Mac unabhängig voneinander.
 
 Entwicklung: `npm install`, `npm start`, `npm test`.
 
