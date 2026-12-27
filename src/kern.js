@@ -1013,7 +1013,14 @@
     // Kinder
     const fKinder = fifo(kinderTrades, { kursliste: kl, reihe, heute });
     // Steuer: eigene Depots plus Kinder-Depots, die auf den eigenen Namen laufen (Kind mit steuerMir)
-    const kinderMir = kinderTrades.filter((t) => (bestand.kinder[kindIdx.get(t)] || {}).steuerMir);
+    // Ohne gesetzten Haken entscheidet der eingetragene Inhaber des Ordners: steht dort nicht das Kind, läuft es auf die Eltern
+    const steuerMir = bestand.kinder.map((k, idx) => {
+      if (k.steuerMir != null) return !!k.steuerMir;
+      const t = kinderTrades.find((x) => kindIdx.get(x) === idx);
+      const inhaber = ((t && konto(t.ordner).inhaber) || '').trim().toLowerCase(); const name = (k.name || '').trim().toLowerCase();
+      return !!(inhaber && name && !inhaber.includes(name));
+    });
+    const kinderMir = kinderTrades.filter((t) => steuerMir[kindIdx.get(t)]);
     const steuerTrades = kinderMir.length ? (() => { const m = new Set([...depotTrades, ...kinderMir]); return trades.filter((t) => m.has(t)); })() : depotTrades;
     const fSteuer = kinderMir.length ? fifo(steuerTrades, { kursliste: kl, reihe, heute, einstandManuell: bestand.manuell.einstand }) : fk;
     const lk = luecken(bestand);
@@ -1027,7 +1034,7 @@
       for (const t of kaeufe) if (!t.sparplan) besonders.push(`Einzelkauf am ${t.datum}: ${(-t.betrag).toFixed(2).replace('.', ',')} €`);
       const orte = new Set(ts.map((t) => t.ordner + '|' + t.isin));
       for (const l of lk) if (l.art === 'Kauf/Rate fehlt' && orte.has(l.ordner + '|' + l.isin)) besonders.push('Nicht ausgeführte Rate: ' + l.text.split(' im ')[1]);
-      return { ...k, ...s, positionen: ps, seit: kaeufe.length ? kaeufe.map((t) => t.datum).sort()[0] : null, raten: kaeufe.filter((t) => t.sparplan).length, anteile: ps.reduce((x, p) => x + p.stueck, 0), kurs: ps[0] ? ps[0].kurs : null, kursDatum: ps[0] ? ps[0].kursDatum : null, eingezahlt: s.nettoInvestiert, trades: ts, besonders, name2: ps[0] ? ps[0].name : '' };
+      return { ...k, ...s, steuerMir: steuerMir[idx], positionen: ps, seit: kaeufe.length ? kaeufe.map((t) => t.datum).sort()[0] : null, raten: kaeufe.filter((t) => t.sparplan).length, anteile: ps.reduce((x, p) => x + p.stueck, 0), kurs: ps[0] ? ps[0].kurs : null, kursDatum: ps[0] ? ps[0].kursDatum : null, eingezahlt: s.nettoInvestiert, trades: ts, besonders, name2: ps[0] ? ps[0].name : '' };
     });
     for (const w of wertpapiere) Object.assign(w, risiko(reihe, w.isin, heute));
     for (const k of kinder) for (const p of k.positionen) Object.assign(p, risiko(reihe, p.isin, heute));
@@ -1040,7 +1047,7 @@
       steuerTrades, steuerPositionen: fSteuer.positionen, steuerVerkaeufe: fSteuer.verkaeufe,
       positionen: fk.positionen, verkaeufe: fk.verkaeufe, depots, depotSummen, gesamt, wertpapiere,
       letzte12: letzte12(depotTrades, fk.verkaeufe, heute),
-      kinder, kinderVerkaeufe: fKinder.verkaeufe,
+      kinder, kinderOhne: fKinder.positionen.filter((p) => p.stueck > 1e-6 && !kinder.some((k) => k.positionen.some((q) => q.ordner === p.ordner && q.isin === p.isin))), kinderVerkaeufe: fKinder.verkaeufe,
       abgleich: abgleich(trades, bestand.bestaende, bestand.dateien),
       luecken: lk, splitVerdacht: splitVerdacht(roh),
       hinweise: [...fk.hinweise, ...fKinder.hinweise, ...ang.hinweise, ...Object.entries((bestand.kurseOnline && bestand.kurseOnline.fehler) || {}).map(([isin, f]) => `Kein Online-Kurs für ${isin}: ${f}`)],
