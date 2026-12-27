@@ -7,6 +7,9 @@ on:
       os:
         required: true
         type: string
+      commit: # Stand, der gebaut und veröffentlicht wird
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -14,11 +17,19 @@ permissions:
 jobs:
   build:
     runs-on: ${{ inputs.os }}
+    outputs:
+      artefakt: ${{ steps.name.outputs.artefakt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.commit }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
+      - name: Version lesen
+        id: v
+        shell: bash
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
       - run: npm ci
       - name: SheetJS-Version prüfen
         run: node -e "const v=require('xlsx').version; if (v !== '0.20.3') { console.error('xlsx ' + v); process.exit(1) } console.log('xlsx', v)"
@@ -45,14 +56,29 @@ jobs:
           f=(*.dmg *.exe)
           if command -v sha256sum >/dev/null; then sha256sum "${f[@]}"; else shasum -a 256 "${f[@]}"; fi > "SHA256SUMS-${{ runner.os }}.txt"
           cat "SHA256SUMS-${{ runner.os }}.txt"
+      - id: name
+        shell: bash
+        run: echo "artefakt=Finanzanalyse-${{ runner.os }}-${{ steps.v.outputs.version }}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Finanzanalyse-${{ runner.os }}
+          name: ${{ steps.name.outputs.artefakt }}
+          overwrite: true
           path: |
             dist/*.dmg
             dist/*.exe
             dist/SHA256SUMS-*.txt
           if-no-files-found: error
+      # Merkzettel für den Zeitplan: denselben Stand nach einem echten Fehler nicht alle 30 Minuten neu bauen
+      - name: Fehler merken
+        if: failure()
+        shell: bash
+        run: echo "${{ inputs.commit }}" > fehlgeschlagen.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: Fehlgeschlagen-${{ runner.os }}-${{ inputs.commit }}
+          path: fehlgeschlagen.txt
+          overwrite: true
 
   release:
     # Wartet auf manuelle Freigabe (Settings → Environments → release → Required reviewers)
@@ -63,22 +89,25 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.commit }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: Finanzanalyse-${{ inputs.os == 'windows-latest' && 'Windows' || 'macOS' }}
+          name: ${{ needs.build.outputs.artefakt }}
           path: dist
       - name: Als Release veröffentlichen
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ inputs.commit }}
         run: |
           v=$(node -p "require('./package.json').version")
           # Das zuerst freigegebene System legt das Release an, das andere ergänzt seine Dateien
           if ! gh release view "v$v" >/dev/null 2>&1; then
-            gh release create "v$v" --title "Finanzanalyse $v" --notes "" --target "$GITHUB_SHA" || { sleep 5; gh release view "v$v" >/dev/null; }
+            gh release create "v$v" --title "Finanzanalyse $v" --notes "" --target "$COMMIT" || { sleep 5; gh release view "v$v" >/dev/null; }
           fi
           # Ein schon vorhandenes Release darf nur aus demselben Commit ergänzt werden
           tag=$(gh api "repos/$GH_REPO/commits/v$v" --jq .sha)
-          if [ "$tag" != "$GITHUB_SHA" ]; then echo "::error::Version $v ist schon aus einem anderen Stand veröffentlicht"; exit 1; fi
+          if [ "$tag" != "$COMMIT" ]; then echo "::error::Version $v ist schon aus einem anderen Stand veröffentlicht"; exit 1; fi
           shopt -s nullglob
           gh release upload "v$v" dist/*.dmg dist/*.exe dist/SHA256SUMS-*.txt --clobber

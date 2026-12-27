@@ -36,7 +36,7 @@ Finanzanalyse verarbeitet sensible Finanzdaten. Sie bleiben auf dem eigenen Rech
 - Excel über SheetJS 0.20.3 vom SheetJS-Server (die npm-Version 0.18.5 hat bekannte Lücken); der Build prüft die Version.
 
 ## Release und Web-App
-- Installer werden nur auf Knopfdruck gebaut, das Veröffentlichen wartet auf Freigabe (Environment `release`). Actions sind auf Commit-Hashes festgelegt, Schreibrecht nur im Release-Job.
+- Installer baut ein Zeitplan (nur fehlende der aktuellen Version) oder ein Knopfdruck, das Veröffentlichen wartet auf Freigabe (Environment `release`). Actions sind auf Commit-Hashes festgelegt, Schreibrecht nur im Release-Job.
 - Die Web-App wird nur vom festen Branch veröffentlicht (Freigabe über Environment `github-pages`). Sie zeigt ihre Version und meldet Updates.
 - Empfohlen: 2FA für das GitHub-Konto, Branch-Schutz.
 

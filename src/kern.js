@@ -1012,6 +1012,10 @@
     const wertpapiere = Object.entries(wp).map(([isin, ps]) => ({ isin, name: ps.sort((a, b) => b.name.length - a.name.length)[0].name, ...summiere(ps, heute), stueck: ps.reduce((s, p) => s + p.stueck, 0), kurs: ps[0].kurs, kursDatum: ps[0].kursDatum, kursQuelle: ps[0].kursQuelle, hebel: bestand.hebel.includes(isin), depots: ps.map((p) => konto(p.ordner).name), teile: ps.length > 1 ? ps.map((p) => ({ ordner: p.ordner, depot: konto(p.ordner).name, stueck: p.stueck, ...summiere([p], heute) })).sort((a, b) => b.wert - a.wert) : [] })).sort((a, b) => b.wert - a.wert);
     // Kinder
     const fKinder = fifo(kinderTrades, { kursliste: kl, reihe, heute });
+    // Steuer: eigene Depots plus Kinder-Depots, die auf den eigenen Namen laufen (Kind mit steuerMir)
+    const kinderMir = kinderTrades.filter((t) => (bestand.kinder[kindIdx.get(t)] || {}).steuerMir);
+    const steuerTrades = kinderMir.length ? (() => { const m = new Set([...depotTrades, ...kinderMir]); return trades.filter((t) => m.has(t)); })() : depotTrades;
+    const fSteuer = kinderMir.length ? fifo(steuerTrades, { kursliste: kl, reihe, heute, einstandManuell: bestand.manuell.einstand }) : fk;
     const lk = luecken(bestand);
     const kinder = bestand.kinder.map((k, idx) => {
       const ts = kinderTrades.filter((t) => kindIdx.get(t) === idx);
@@ -1033,6 +1037,7 @@
       risikoDepot: { vola: depotVola(mrDepot.monate) }, monatsrenditen: mrDepot,
       dividendenKalender: dividendenKalender(depotTrades, fk.positionen, (bestand.divDaten && bestand.divDaten.daten) || {}, heute),
       heute, kurse: kl, reihe, trades, depotTrades, kinderTrades,
+      steuerTrades, steuerPositionen: fSteuer.positionen, steuerVerkaeufe: fSteuer.verkaeufe,
       positionen: fk.positionen, verkaeufe: fk.verkaeufe, depots, depotSummen, gesamt, wertpapiere,
       letzte12: letzte12(depotTrades, fk.verkaeufe, heute),
       kinder, kinderVerkaeufe: fKinder.verkaeufe,

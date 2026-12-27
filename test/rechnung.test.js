@@ -170,3 +170,20 @@ test('Prognose der Vorabpauschale: Sparplan zählt ab dem Kaufmonat', () => {
   const soll = Array.from({ length: 12 }, (_, m) => 1000 / (100 * (1 + 0.05 * m / 12)) * (12 - m) / 12).reduce((a, b) => a + b, 0);
   nah(p.sparAnteile, soll); nah(p.vp, (100 + soll) * 100 * 0.03 * 0.7);
 });
+
+test('Kinder-Depot auf eigenen Namen zählt zur eigenen Steuer, aber nicht zum Vermögen', () => {
+  const K2 = 'IE00BK5BQT80'; const K3 = 'IE00BKM4GZ66';
+  const kauf = (ordner, isin, stueck) => ({ ordner, isin, name: 'MSCI World ETF', typ: 'kauf', datum: '2025-01-10', stueck, betrag: -stueck * 100, gebuehren: 0, steuern: 0, quelle: 'abrechnung' });
+  const b = K.neuerBestand();
+  b.konten = [{ ordner: 'D', typ: 'depot', name: 'D', gruppe: 'D' }, { ordner: 'Kids', typ: 'kinder', name: 'Kids' }];
+  b.kinder = [{ name: 'Kind A', ordner: 'Kids', isin: K2, steuerMir: true }, { name: 'Kind B', ordner: 'Kids', isin: K3 }];
+  b.trades = [kauf('D', ISIN, 10), kauf('Kids', K2, 5), { ...kauf('Kids', K2, 2), typ: 'verkauf', datum: '2026-03-01', betrag: 300 }, kauf('Kids', K3, 7)];
+  const r = K.berechne(b, '2026-12-27');
+  assert.deepStrictEqual(r.steuerTrades.map((t) => t.isin), [ISIN, K2, K2]);
+  assert.deepStrictEqual(r.steuerPositionen.map((p) => [p.isin, p.stueck]).sort(), [[ISIN, 10], [K2, 3]].sort());
+  nah(r.steuerVerkaeufe[0].gewinn, 100);
+  assert.deepStrictEqual(r.positionen.map((p) => p.isin), [ISIN]); // Vermögen unverändert
+  assert.strictEqual(r.verkaeufe.length, 0);
+  b.kinder[0].steuerMir = false;
+  assert.deepStrictEqual(K.berechne(b, '2026-12-27').steuerTrades.map((t) => t.isin), [ISIN]);
+});

@@ -215,7 +215,7 @@ function renderLook() {
 // Noch freier Sparer-Pauschbetrag für einen Verkauf in diesem Depot: Auftrag minus genutzt, ohne Aufträge der freie Rest insgesamt
 function freiFuerVerkauf(p) {
   if (p.isin === 'BTC') return 0;
-  if (p.gruppe !== 'Depot') return 1000; // Kinder haben einen eigenen Pauschbetrag
+  if (p.gruppe !== 'Depot' && !p.steuerMir) return 1000; // Kinder haben einen eigenen Pauschbetrag, außer das Depot läuft auf den eigenen Namen
   const K = steuerKontext();
   if (K.ausgeblendet.has(p.ordner)) return K.fsa[p.ordner] || 1000;
   if (Object.values(K.fsa).some((x) => x > 0)) return Math.max(0, (K.fsa[p.ordner] || 0) - Math.max(0, K.genutzt[p.ordner] || 0));
@@ -234,7 +234,7 @@ function steuerOpt(p) {
   };
 }
 function renderVerkauf() {
-  const alle = [...R.positionen.map((p) => ({ ...p, gruppe: 'Depot' })), ...R.kinder.flatMap((k) => k.positionen.map((p) => ({ ...p, gruppe: 'Kind ' + k.name })))].filter((p) => p.stueck > 1e-6 && !Kern.istAvd(B, p.ordner));
+  const alle = [...R.positionen.map((p) => ({ ...p, gruppe: 'Depot' })), ...R.kinder.flatMap((k) => k.positionen.map((p) => ({ ...p, gruppe: 'Kind ' + k.name, steuerMir: !!k.steuerMir })))].filter((p) => p.stueck > 1e-6 && !Kern.istAvd(B, p.ordner));
   if (!alle.length) return leer('Keine Bestände vorhanden (Altersvorsorgedepots werden hier nicht simuliert).');
   const key = (p) => p.gruppe + '|' + p.ordner + '|' + p.isin;
   const p = alle.find((x) => key(x) === ui.vkPos) || alle[0];
@@ -252,7 +252,7 @@ function renderVerkauf() {
     <label><input type="radio" name="vkModus" value="netto" ${ui.vkModus === 'netto' ? 'checked' : ''}> Gewünschter Nettobetrag <input class="num" id="vkNetto" value="${ui.vkNetto ? nf2.format(ui.vkNetto) : ''}" placeholder="z. B. 5.000"> €</label>
   </div>
   <details class="small" style="margin-top:8px"><summary>Steuer-Einstellungen</summary><div class="formgrid">
-    <label>Verbleibender Sparer-Pauschbetrag <input class="num" id="vkFrei" value="${nf2.format(o.pauschbetrag)}"> € <span class="muted">(${ui.vkFrei != null ? 'von Hand, leeren = automatisch' : p.gruppe === 'Depot' ? 'Freistellungsauftrag dieses Depots minus schon genutzt, siehe Steuern' : 'Kind: eigener Pauschbetrag von 1.000 €'})</span></label>
+    <label>Verbleibender Sparer-Pauschbetrag <input class="num" id="vkFrei" value="${nf2.format(o.pauschbetrag)}"> € <span class="muted">(${ui.vkFrei != null ? 'von Hand, leeren = automatisch' : p.gruppe === 'Depot' || p.steuerMir ? 'Freistellungsauftrag dieses Depots minus schon genutzt, siehe Steuern' : 'Kind: eigener Pauschbetrag von 1.000 €'})</span></label>
     <label>Kirchensteuer <select data-steuer="kirchensteuer">${[[0, 'keine'], [8, '8 % (BY, BW)'], [9, '9 %']].map(([v, t]) => `<option value="${v}"${+o.kirchensteuer === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
     <label>Teilfreistellung für dieses Wertpapier <select data-steuertf="${esc(p.isin)}"${o.krypto ? ' disabled' : ''}>${[[0.3, '30 % (Aktien-ETF)'], [0.15, '15 % (Mischfonds)'], [0, '0 %']].map(([v, t]) => `<option value="${v}"${o.teilfreistellung === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
     <label>Ordergebühr <input class="num" data-steuer="gebuehr" value="${nf2.format(o.gebuehr)}"> €</label>
@@ -373,6 +373,8 @@ function renderKinder() {
   <div class="kpis">${kpi('Wert', eur(s.wert))}${kpi('Eingezahlt', eur(s.nettoInvestiert))}${kpi('Kursgewinn', eur(s.kursgewinn), pct(s.kursgewinnPct), vz(s.kursgewinn))}${kpi('IZF', pct(s.izf), 'pro Jahr')}</div>`;
   h += karte('Je Kind', `<table class="klick"><tr><th>Kind</th><th>Wertpapier</th><th>seit</th><th class="num">Raten</th><th class="num">Anteile</th><th class="num">Kurs</th><th class="num">eingezahlt</th><th class="num">Wert</th><th class="num">Gewinn</th><th class="num">IZF</th><th class="num">Volatilität 1 J</th></tr>
     ${ks.map((k) => `<tr data-kind="${esc(k.name)}" style="cursor:pointer${ui.kind === k.name ? ';background:var(--hover)' : ''}"><td><span class="dot" style="background:${farbe[k.name]}"></span><b>${esc(k.name)}</b></td><td class="small">${esc(k.name2 || k.isin)}</td><td>${dat(k.seit)}</td><td class="num">${k.raten}</td><td class="num">${stk(k.anteile)}</td><td class="num">${eur(k.kurs)}</td><td class="num">${eur(k.eingezahlt)}</td><td class="num">${eur(k.wert)}</td><td class="num ${vz(k.gesamtgewinn)}">${eur(k.gesamtgewinn)}</td><td class="num">${pct(k.izf)}</td><td class="num">${k.positionen[0] && k.positionen[0].vola != null ? pct(k.positionen[0].vola) : '–'}</td></tr>`).join('')}</table>`);
+  h += karte('Steuer', `<p class="small muted">Läuft ein Depot auf deinen Namen, zählen seine Erträge zu deinem Sparer-Pauschbetrag. Mit Haken erscheint es im Reiter Steuern (Freistellungsaufträge, Vorabpauschale, Planung) und im Verkaufsrechner bei dir. Ohne Haken gilt der eigene Freibetrag des Kindes. Vermögen und Rendite ändern sich nicht.</p>
+    ${ks.map((k, i) => `<label style="margin-right:16px;white-space:nowrap"><input type="checkbox" data-kindsteuer="${i}" ${k.steuerMir ? 'checked' : ''}> ${esc(k.name)} läuft auf mich</label>`).join('')}`);
   const ANA = [['heat', 'Rendite je Monat'], ['look', 'Look-through'], ['risiko', 'Volatilität'], ['div', 'Dividenden']];
   h += `<div class="toolbar"><span class="small muted">Analysen für ${ui.kind === 'alle' ? 'alle Kinder' : esc(ui.kind)}:</span>${ANA.map(([k, t]) => `<label class="small"><input type="checkbox" data-kana="${k}" ${ui.kinderAna[k] ? 'checked' : ''}> ${t}</label>`).join('')}</div>`;
   const kTrades = sel.flatMap((k) => k.trades);
@@ -732,6 +734,7 @@ $('main').addEventListener('change', (e) => {
     k[d.f] = v; geaendert(); return;
   }
   if (d.konto != null) { B.konten[+d.konto][d.f] = v; geaendert(); return; }
+  if (d.kindsteuer != null) { B.kinder[+d.kindsteuer].steuerMir = v; geaendert(); return render(); }
   if (d.kindcfg != null) { B.kinder[+d.kindcfg][d.f] = v; geaendert(); return; }
   if (e.target.id === 'hebel') { B.hebel = v.split(/[,; ]+/).filter(Boolean); geaendert(); }
 });
