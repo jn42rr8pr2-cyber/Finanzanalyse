@@ -153,3 +153,20 @@ test('Altersvorsorgedepot: am Ordnernamen erkannt, zählt zum Depot', () => {
   const R = K.berechne(b, '2027-01-31');
   assert.strictEqual(R.depotTrades.length, 3); nah(R.gesamt.einstand, 3000);
 });
+
+test('Vorabpauschale: Zukäufe im Jahr zählen nach Kaufmonat und sind einzeln ausgewiesen', () => {
+  const monat = (m) => `2026-${String(m).padStart(2, '0')}-05`;
+  const tr = [T({ typ: 'kauf', datum: '2025-06-02', stueck: 100, betrag: -9000 }), ...Array.from({ length: 12 }, (_, i) => T({ typ: 'kauf', datum: monat(i + 1), stueck: 10, betrag: -1000 }))];
+  const p = A.vorabpauschale(tr, { [ISIN]: [['2025-12-31', 100], ['2026-12-23', 112]] }, 2026, '2026-12-27').depots[0].posten[0];
+  nah(p.anfang, 100); assert.strictEqual(p.zukaeufe.length, 12);
+  assert.deepStrictEqual([p.zukaeufe[0], p.zukaeufe[11]].map((z) => [z.monat, z.stueck, z.zwoelftel]), [[1, 10, 12], [12, 10, 1]]);
+  nah(p.anteile, 100 + 65); nah(p.vp, 165 * 100 * 0.032 * 0.7);
+});
+
+test('Prognose der Vorabpauschale: Sparplan zählt ab dem Kaufmonat', () => {
+  const tr = [T({ typ: 'kauf', datum: '2026-01-05', stueck: 100, betrag: -10000 })];
+  const r = A.vpPrognose(tr, { [ISIN]: [['2026-12-23', 100]] }, 2027, '2026-12-27', { basiszins: 0.03, wachstum: 0.05, sparrate: { ['D|' + ISIN]: 1000 } });
+  const p = r.depots[0].posten[0];
+  const soll = Array.from({ length: 12 }, (_, m) => 1000 / (100 * (1 + 0.05 * m / 12)) * (12 - m) / 12).reduce((a, b) => a + b, 0);
+  nah(p.sparAnteile, soll); nah(p.vp, (100 + soll) * 100 * 0.03 * 0.7);
+});
