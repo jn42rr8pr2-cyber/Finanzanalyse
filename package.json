@@ -55,7 +55,7 @@
     "directories": {
       "buildResources": "build"
     },
-    "copyright": "© 2026 Felix Bartels · erstellt mit Claude Opus 5.5"
+    "copyright": "© 2026 Felix Bartels · erstellt mit Claude Opus 5.6"
   },
   "dependencies": {
     "pdfjs-dist": "^4.10.38",

@@ -49,7 +49,7 @@ function createWindow() {
   win.setMenuBarVisibility(false);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
-app.setAboutPanelOptions({ copyright: 'Felix Bartels · erstellt mit Claude Opus 5.5' });
+app.setAboutPanelOptions({ copyright: 'Felix Bartels · erstellt mit Claude Opus 5.6' });
 app.whenReady().then(() => {
   // Kein Netzwerkzugriff aus dem Fenster heraus
   // Fenster: nur lokale Dateien (file:, data:, devtools), alles andere sperren; keine Berechtigungen
