@@ -187,3 +187,29 @@ test('Kinder-Depot auf eigenen Namen zählt zur eigenen Steuer, aber nicht zum V
   b.kinder[0].steuerMir = false;
   assert.deepStrictEqual(K.berechne(b, '2026-12-27').steuerTrades.map((t) => t.isin), [ISIN]);
 });
+
+test('ETF ohne „ETF“ im Namen (Trade Republic) bekommt eine Vorabpauschale, Übriges wird mit Grund genannt', () => {
+  assert.strictEqual(A.assetklasse('IE00BK5BQT80', 'FTSE All-World USD (Acc)'), 'ETF');
+  assert.strictEqual(A.assetklasse('IE0001UQQ933', ''), 'ETF');
+  assert.strictEqual(A.assetklasse('IE00B4BNMY34', 'Accenture PLC'), 'Aktien');
+  const kauf = (isin, name) => T({ ordner: 'TR', isin, name, typ: 'kauf', datum: '2025-01-10', stueck: 10, betrag: -1000 });
+  const reihe = { IE0001UQQ933: [['2025-12-31', 100], ['2026-12-23', 112]], US0378331005: [['2025-12-31', 100], ['2026-12-23', 112]] };
+  const v = A.vorabpauschale([kauf('IE0001UQQ933', 'Gerd Kommer Multifactor Equity'), kauf('US0378331005', 'Apple')], reihe, 2026, '2026-12-27');
+  nah(v.summe, 10 * 100 * 0.032 * 0.7);
+  assert.deepStrictEqual(v.ohne.map((x) => [x.isin, x.grund]), [['US0378331005', 'kein Fonds (Aktien)']]);
+});
+
+test('Kinder-Depot: Inhaber des Ordners belegt die steuerliche Zuordnung vor, der Haken geht vor', () => {
+  const K2 = 'IE00BK5BQT80';
+  const kauf = (ordner, isin) => ({ ordner, isin, name: 'MSCI World ETF', typ: 'kauf', datum: '2025-01-10', stueck: 5, betrag: -500, gebuehren: 0, steuern: 0, quelle: 'abrechnung' });
+  const b = K.neuerBestand();
+  b.konten = [{ ordner: 'TR', typ: 'depot', name: 'TR', inhaber: 'Elternteil' }, { ordner: 'Eigen', typ: 'depot', name: 'Eigen', inhaber: 'Kind B' }];
+  b.kinder = [{ name: 'Kind A', ordner: 'TR', isin: K2 }, { name: 'Kind B', ordner: 'Eigen', isin: '' }];
+  b.trades = [kauf('TR', K2), kauf('Eigen', ISIN)];
+  const zu = () => K.berechne(b, '2026-12-27').kinder.map((k) => k.steuerMir);
+  assert.deepStrictEqual(zu(), [true, false]);
+  b.kinder[0].steuerMir = false; b.kinder[1].steuerMir = true;
+  assert.deepStrictEqual(zu(), [false, true]);
+  b.konten = []; delete b.kinder[0].steuerMir;
+  assert.strictEqual(zu()[0], false); // kein Inhaber eingetragen: wie bisher
+});

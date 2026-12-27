@@ -150,9 +150,12 @@
   }
 
   // ---------- Klassifizierung ----------
+  // Verbreitete ETFs, deren Name in Abrechnungen oft weder „ETF“ noch den Anbieter nennt (z. B. Trade Republic)
+  const ETF_ISIN = new Set(['IE00B4L5Y983', 'IE00B6R52259', 'IE00B52SFT06', 'IE00B3RBWM25', 'IE00BK5BQT80', 'IE0001UQQ933', 'IE0009DRDY20']);
   function assetklasse(isin, name = '') {
     if (isin === 'BTC' || /bitcoin|ethereum|krypto/i.test(name)) return 'Krypto';
     if (/turbo|zertifikat|optionsschein|knock|faktor|mini.?future|warrant|\bcall\b|\bput\b|t\+b|turboc/i.test(name)) return 'Derivate';
+    if (ETF_ISIN.has(isin) || /\((acc|dist|inc|thes\.?|aussch\.?)\)|all[- ]world|all country/i.test(name)) return 'ETF';
     if (/\betf\b|ucits|ishs|ishares|vanguard|amundi|xtrackers|lyxor|spdr|invesco|wisdomtree|l&g|index|msci/i.test(name)) return 'ETF';
     if (/fonds|fund|invest|sicav/i.test(name)) return 'Fonds';
     return 'Aktien';
@@ -218,18 +221,19 @@
     const paare = Kern.uebertraege(trades);
     const bisEnde = trades.filter((t) => t.isin && (t.datum <= ende || (paare.has(t) && paare.get(t).datum <= ende)));
     const ausschuettung = jeAnteilAusgeschuettet(bisEnde, paare, jahr);
-    const depots = {};
+    const depots = {}; const ohne = []; // Bestände ohne Vorabpauschale mit Grund, damit nichts still fehlt
     for (const p of Kern.fifo(bisEnde, { heute: ende }).positionen) {
       const { ordner, isin, name } = p;
-      if (p.stueck <= 1e-6 || !istFonds(assetklasse(isin, name))) continue;
+      if (p.stueck <= 1e-6) continue;
+      if (!istFonds(assetklasse(isin, name))) { ohne.push({ ordner, isin, name, grund: `kein Fonds (${assetklasse(isin, name)})` }); continue; }
       const p0 = kursAm(reihe, isin, start); const p1r = kursAm(reihe, isin, ende);
-      if (!p0 || !p1r) continue;
+      if (!p0 || !p1r) { ohne.push({ ordner, isin, name, grund: 'kein Kurs bekannt' }); continue; }
       const p1 = ende === heute ? p1r * endFaktor : p1r;
       const tfI = tf[isin] ?? teilfreistellung;
       const dist = ausschuettung[isin] || 0;
       const basis = p0 * bz * 0.7;
       const jeAnteil = Math.max(0, Math.min(basis, p1 - p0 + dist) - dist);
-      if (jeAnteil <= 0) continue;
+      if (jeAnteil <= 0) { ohne.push({ ordner, isin, name, grund: p1 <= p0 ? 'kein Wertzuwachs im Jahr' : 'Ausschüttung deckt den Basisertrag' }); continue; }
       // Anteile vom Jahresanfang voll, Käufe im Jahr um 1/12 je vollem Monat davor gekürzt
       let anfang = 0; const monate = {};
       for (const l of p.lots) if (l.datum <= start) anfang += l.stueck; else { const m = +l.datum.slice(5, 7); monate[m] = (monate[m] || 0) + l.stueck; }
@@ -241,7 +245,8 @@
     }
     const satz = steuersatz(kist);
     const liste = Object.values(depots).filter((d) => d.vp >= 0.5).map((d) => ({ ...d, steuer: d.steuerpflichtig * satz })).sort((a, b) => b.vp - a.vp);
-    return { jahr, basiszins: bz, depots: liste, summe: liste.reduce((s, d) => s + d.vp, 0), steuerpflichtig: liste.reduce((s, d) => s + d.steuerpflichtig, 0), steuer: liste.reduce((s, d) => s + d.steuer, 0) };
+    for (const d of Object.values(depots)) if (d.vp < 0.5) for (const x of d.posten) ohne.push({ ordner: d.ordner, isin: x.isin, name: x.name, grund: 'unter 0,50 €' });
+    return { jahr, basiszins: bz, ohne, depots: liste, summe: liste.reduce((s, d) => s + d.vp, 0), steuerpflichtig: liste.reduce((s, d) => s + d.steuerpflichtig, 0), steuer: liste.reduce((s, d) => s + d.steuer, 0) };
   }
 
   // Vorabpauschale eines künftigen Jahres: heutiger Bestand und Kurs als Startwert, Annahmen für Basiszins, Kursentwicklung und Sparrate
