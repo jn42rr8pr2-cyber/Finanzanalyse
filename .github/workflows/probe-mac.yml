@@ -1,0 +1,77 @@
+name: Probe Mac-Bau (nur in diesem PR)
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15-intel
+    outputs:
+      artefakt: ${{ steps.name.outputs.artefakt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Version lesen
+        id: v
+        shell: bash
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - name: SheetJS-Version prüfen
+        run: node -e "const v=require('xlsx').version; if (v !== '0.20.3') { console.error('xlsx ' + v); process.exit(1) } console.log('xlsx', v)"
+      - name: Signatur-Datum setzen
+        shell: bash
+        run: sed -i.bak "s/SIGNATUR_DATUM = '[0-9-]*'/SIGNATUR_DATUM = '$(git log -1 --format=%cs)'/" renderer/signatur.js && rm renderer/signatur.js.bak
+      - name: Signatur-Version setzen
+        shell: bash
+        run: sed -i.bak "s/SIGNATUR_VERSION = '[0-9.]*'/SIGNATUR_VERSION = '$(node -p "require('./package.json').version")'/" renderer/signatur.js && rm renderer/signatur.js.bak
+      - run: npm test
+      - name: Mac-Installer
+        if: runner.os == 'macOS'
+        run: npx electron-builder --mac --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+      - name: Mac-App prüfen (beide Prozessoren, Apple-Teil signiert)
+        if: runner.os == 'macOS'
+        run: |
+          app=$(ls -d dist/mac-universal/*.app)
+          prog="$app/Contents/MacOS/$(defaults read "$PWD/$app/Contents/Info" CFBundleExecutable)"
+          lipo "$prog" -verify_arch x86_64 arm64
+          codesign -dv --arch arm64 "$prog"
+      - name: Windows-Installer
+        if: runner.os == 'Windows'
+        run: npx electron-builder --win --publish never
+      - name: Prüfsummen (SHA-256)
+        shell: bash
+        run: |
+          cd dist
+          shopt -s nullglob
+          f=(*.dmg *.exe)
+          if command -v sha256sum >/dev/null; then sha256sum "${f[@]}"; else shasum -a 256 "${f[@]}"; fi > "SHA256SUMS-${{ runner.os }}.txt"
+          cat "SHA256SUMS-${{ runner.os }}.txt"
+      - id: name
+        shell: bash
+        run: echo "artefakt=Probe-${{ runner.os }}-${{ steps.v.outputs.version }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.name.outputs.artefakt }}
+          overwrite: true
+          path: |
+            dist/*.dmg
+            dist/*.exe
+            dist/SHA256SUMS-*.txt
+          if-no-files-found: error
+      # Merkzettel für den Zeitplan: denselben Stand nach einem echten Fehler nicht alle 30 Minuten neu bauen
+      - name: Fehler merken
+        if: failure()
+        shell: bash
+        run: echo "probe" > fehlgeschlagen.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: Probefehler-${{ runner.os }}-probe
+          path: fehlgeschlagen.txt
+          overwrite: true
+

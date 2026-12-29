@@ -45,6 +45,13 @@ jobs:
         run: npx electron-builder --mac --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+      - name: Mac-App prüfen (beide Prozessoren, Apple-Teil signiert)
+        if: runner.os == 'macOS'
+        run: |
+          app=$(ls -d dist/mac-universal/*.app)
+          prog="$app/Contents/MacOS/$(defaults read "$PWD/$app/Contents/Info" CFBundleExecutable)"
+          lipo "$prog" -verify_arch x86_64 arm64
+          codesign -dv --arch arm64 "$prog"
       - name: Windows-Installer
         if: runner.os == 'Windows'
         run: npx electron-builder --win --publish never

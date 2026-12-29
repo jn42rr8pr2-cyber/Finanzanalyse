@@ -52,7 +52,7 @@ jobs:
     if: needs.pruefen.outputs.mac == 'true'
     uses: ./.github/workflows/installer.yml
     with:
-      os: macos-latest
+      os: macos-15-intel # macos-latest (Apple-Chip) ist bei GitHub seit Herbst 2026 überlastet; die App bleibt „universal“ (Intel + Apple)
       commit: ${{ needs.pruefen.outputs.commit }}
     permissions:
       contents: write # nutzt nur der Release-Job
