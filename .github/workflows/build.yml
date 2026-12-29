@@ -2,8 +2,8 @@ name: Installer bauen
 
 # Alle 30 Minuten: baut nur, wenn im Release der aktuellen Version noch ein Installer fehlt, sonst endet der Lauf sofort.
 # Außerdem auf Knopfdruck (Actions → Installer bauen → Run workflow) oder per Tag v*.
-# Windows und Mac laufen getrennt: Findet GitHub keinen Mac-Rechner, erscheint Windows trotzdem,
-# und der Zeitplan versucht es für den Mac weiter.
+# Nur Windows: Den Mac-Installer baut das private Repo mac-installer und ergänzt ihn im Release,
+# weil GitHub öffentlichen Repos derzeit keine Mac-Rechner zuteilt.
 # Das Veröffentlichen wartet auf deine Freigabe (Environment „release“ mit Required reviewer).
 on:
   workflow_dispatch:
@@ -25,7 +25,6 @@ jobs:
     outputs:
       commit: ${{ steps.p.outputs.commit }}
       windows: ${{ steps.p.outputs.windows }}
-      mac: ${{ steps.p.outputs.mac }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - id: p
@@ -42,17 +41,6 @@ jobs:
     uses: ./.github/workflows/installer.yml
     with:
       os: windows-latest
-      commit: ${{ needs.pruefen.outputs.commit }}
-    permissions:
-      contents: write # nutzt nur der Release-Job
-
-  mac:
-    name: Mac
-    needs: pruefen
-    if: needs.pruefen.outputs.mac == 'true'
-    uses: ./.github/workflows/installer.yml
-    with:
-      os: macos-latest
       commit: ${{ needs.pruefen.outputs.commit }}
     permissions:
       contents: write # nutzt nur der Release-Job
