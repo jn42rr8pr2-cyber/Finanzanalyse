@@ -4,6 +4,7 @@ Desktop-Programm (Windows/Mac) für Budget- und Depotanalyse aus den PDF-/CSV-Un
 
 - Alle Daten bleiben auf dem Rechner. Online abgefragt werden nur Kurse (EODHD mit eigenem Schlüssel: Börse Frankfurt/Xetra; Bitcoin über Kraken); das Fenster selbst hat keinen Netzzugriff.
 - Unterlagen: ein Finanzen-Ordner mit je einem Unterordner pro Konto. Beim Einlesen werden nur neue oder geänderte Dateien gelesen.
+- Scalable Capital optional per Abruf: über das offizielle Zusatzprogramm [Scalable CLI](https://github.com/ScalableCapital/scalable-cli), nur lesend (Einstellungen › Scalable Capital abrufen). Ordergebühren und Kontostände kommen weiter aus den PDFs.
 - Persönliche Voreinstellungen (Konten, Kinder, Regeln) werden unter Einstellungen › Voreinstellungen geladen und sind nicht Teil dieses Repos.
 
 Installer: unter Releases. Ein Zeitplan baut alle 30 Minuten, was für die aktuelle Version noch fehlt (sofort: Actions › Installer bauen › Run workflow). Windows und Mac laufen unabhängig, veröffentlicht wird erst nach Freigabe.

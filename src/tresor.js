@@ -59,7 +59,7 @@
   // Was in den Export kommt: Bestand ohne Importverwaltung und ohne Zugangsschlüssel
   function exportInhalt(B) {
     const d = { ...B, bekannt: {}, protokoll: [] };
-    d.einst = { ...(B.einst || {}), eodhdKey: '', online: false };
+    d.einst = { ...(B.einst || {}), eodhdKey: '', online: false }; delete d.einst.scalable;
     return d;
   }
 

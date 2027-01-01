@@ -66,7 +66,69 @@ async function einlesen(alles = false) {
   await autoExport();
   await autoSicherung();
 }
-window.api.onFortschritt((d) => { $('fortschritt').textContent = d.text || `Lese ${d.i}/${d.n} …`; });
+window.api.onFortschritt((d) => {
+  if (d.scalableCode) { if ($('scCode')) $('scCode').innerHTML = `Vergleiche im Browser den Code <b>${esc(d.scalableCode)}</b> und bestätige die Anmeldung. Danach geht es hier von selbst weiter.`; return; }
+  $('fortschritt').textContent = d.text || `Lese ${d.i}/${d.n} …`;
+});
+
+// Scalable Capital über das offizielle Zusatzprogramm (nur lesen). Zuordnung: Depotkennung → Unterordner
+const scZuordnung = () => Object.entries((B.einst.scalable || {}).zuordnung || {}).filter(([, o]) => o && B.konten.some((k) => k.ordner === o));
+async function scalableAnmelden() {
+  const warten = dialog('<h2>Bei Scalable anmelden</h2><p id="scCode">Verbindung wird aufgebaut …</p><p class="small muted">Dein Passwort gibst du nur im Browser bei Scalable ein. Die Anmeldung wird auf diesem Rechner auf „nur lesen“ gestellt.</p>', [['Abbrechen', 'ab']]);
+  warten.then((w) => { if (w === 'ab') call('scalable-abbrechen'); });
+  try { await call('scalable-anmelden'); } finally { if ($('dlg').open) $('dlg').close(); }
+  ui.scDepots = await call('scalable-depots');
+  if (!ui.scDepots.length) toast('Scalable: angemeldet, aber kein Depot gefunden.');
+  else toast(scZuordnung().length ? 'Angemeldet. Jetzt „Scalable abrufen“ klicken.' : 'Angemeldet. Bitte das Depot einem Unterordner zuordnen.');
+}
+async function scalableAbrufen() {
+  const z = scZuordnung();
+  if (!z.length) return toast('Bitte zuerst unter Einstellungen › Scalable Capital das Depot zuordnen.');
+  const heute = Kern.heuteIso(); const erg = []; const fehler = [];
+  for (const [id, ordner] of z) {
+    try { erg.push(Kern.abrufErgebnis(B, ordner, await call('scalable-abrufen', id, heute), heute)); }
+    catch (e) { if (!fehler.includes(e.message)) fehler.push(e.message); }
+  }
+  $('fortschritt').textContent = '';
+  if (erg.length) {
+    const vorher = B.trades.length; Kern.uebernehme(B, erg);
+    await speichern(); neuRechnen(); ui.tab = 'pruefung'; render();
+    const n = B.trades.length - vorher;
+    toast(`Scalable abgerufen: ${n > 0 ? n + ' neue' : 'keine neuen'} Wertpapier-Buchung${n === 1 ? '' : 'en'}.${fehler.length ? ' ' + fehler[0] : ''}`);
+    await autoExport(); await autoSicherung();
+  } else toast(fehler[0]);
+}
+function scalableKarte(st) {
+  const d = ui.scDepots || []; const zu = (B.einst.scalable || {}).zuordnung || {};
+  const ids = [...new Set([...d.map((x) => x.id), ...Object.keys(zu).filter((i) => zu[i])])];
+  const win = st.plattform === 'win32';
+  const link = (u, t) => `<button class="link" data-link="${u}">${t}</button>`;
+  return karte('Scalable Capital abrufen', `<p>Buchungen und Bestand kommen direkt von Scalable, über das offizielle Zusatzprogramm und nur lesend.</p>
+    ${st.programm ? `<p class="small muted">Zusatzprogramm: ${esc(st.programm)} · <button class="link" data-sc="programm">ändern</button></p>` : `<ol><li>Im Browser bei ${link('https://de.scalable.capital', 'Scalable')} unter Profil › Sicherheit › „Agentic Investing“ den Zugang freischalten.</li>
+      <li>${link('https://github.com/ScalableCapital/scalable-cli/releases/latest', 'Zusatzprogramm laden')}: ${win ? 'die Datei „…windows-x86_64-gnu.zip“, und in einen festen Ordner entpacken.' : 'die Datei „…macos-universal2.pkg“, und installieren.'}</li>
+      <li><button data-sc="programm">${win ? 'scalable-cli.exe auswählen …' : 'Programm „sc“ auswählen …'}</button></li></ol>`}
+    ${st.programm ? `<p><button data-sc="anmelden">Anmelden …</button> <button class="primary" data-sc="abrufen"${scZuordnung().length ? '' : ' disabled'}>Scalable abrufen</button> <span class="small muted">Eine Anmeldung gilt höchstens 7 Tage.</span></p>` : ''}
+    ${ids.length ? `<table class="katliste"><tr><th>Depot bei Scalable</th><th>Unterordner</th></tr>${ids.map((i) => { const x = d.find((y) => y.id === i); return `<tr><td>${x ? `${x.anzahl} Wertpapiere, ${eur(x.wert, true)}<div class="small muted">${esc(x.namen.join(', '))}</div>` : `<span class="small muted">${esc(i)}</span>`}</td><td><select data-scdepot="${esc(i)}"><option value="">(nicht abrufen)</option>${B.konten.filter((k) => k.ordner && ['depot', 'avd', 'kinder'].includes(k.typ)).map((k) => `<option value="${esc(k.ordner)}"${zu[i] === k.ordner ? ' selected' : ''}>${esc(k.name || k.ordner)}</option>`).join('')}</select></td></tr>`; }).join('')}</table>` : ''}
+    <p class="small muted">Die Ordergebühr und Kontostände liefert der Abruf nicht, sie kommen weiter aus den PDF-Unterlagen. Schon eingelesene Käufe werden erkannt und nicht doppelt gezählt.</p>`);
+}
+async function scalableKlick(was) {
+  const knoepfe = document.querySelectorAll('[data-sc]'); knoepfe.forEach((b) => (b.disabled = true));
+  try {
+    if (was === 'programm') await call('scalable-programm');
+    if (was === 'anmelden') await scalableAnmelden();
+    if (was === 'abrufen') await scalableAbrufen();
+  } catch (e) { toast(e.message); }
+  render();
+}
+// Wann wurde je Depot und Konto zuletzt importiert?
+function importKarte() {
+  const st = Kern.importStand(B); if (!st.length) return '';
+  const grenze = new Date(Date.now() - 92 * 864e5).toISOString().slice(0, 10);
+  return karte('Letzter Import je Depot und Konto', `<div class="tablewrap"><table><tr><th>Depot / Konto</th><th>Letzter Import</th><th>Daten bis</th><th></th></tr>
+    ${st.map((o) => `<tr><td>${esc(o.name)}</td><td>${dat(o.importiert)}${o.abruf && o.abruf === o.importiert ? ' <span class="small muted">Online-Abruf</span>' : ''}</td><td>${o.bis ? dat(o.bis) : '–'}</td><td>${o.importiert < grenze ? '<span class="badge warn">über 3 Monate her</span>' : ''}</td></tr>`).join('')}</table></div>
+    ${scZuordnung().length ? '<p><button data-sc="abrufen">Scalable abrufen</button></p>' : ''}
+    ${methode('Letzter Import: Tag, an dem zuletzt eine neue Unterlage dazukam. „Daten bis“: jüngste Buchung oder jüngster Auszug. Werden alte Dateien nur neu ausgewertet, ändert sich das Datum nicht.')}`);
+}
 
 // Kurse online (Börse Frankfurt, Bitcoin über Kraken)
 // Automatischer iPhone-Export nach Einlesen und Kursabruf (nur wenn eingerichtet)
@@ -125,6 +187,7 @@ function renderPruefung() {
     h += karte(`Letzter Import (${new Date(p.zeit).toLocaleString('de-DE')})`, liste('Gleicher Kauf oder Verkauf am selben Tag nur einmal gezählt, bitte prüfen', p.moeglichDoppelt || []) + liste('Ersetzt durch Korrektur', p.ersetzt) + liste('Duplikate', p.duplikate) + liste('Nicht erkannt', p.fehler) + liste('Ohne Buchungen übersprungen', p.uebersprungen) || '<p class="muted">Keine Auffälligkeiten.</p>');
   }
   if (veraltet()) h += `<div class="hinweis">Das Einlesen wurde verbessert. Einmal auf „Neue Unterlagen einlesen“ klicken, dann werden ${veraltet()} vorhandene Dateien neu ausgewertet. Eigene Kategorien und Einstände bleiben.</div>`;
+  h += importKarte();
   if (R.splitVerdacht.length) h += karte('Möglicher Aktiensplit', `<p class="small muted">Der Kurs ist von einem Handelstag zum nächsten um einen glatten Faktor gesprungen. War es ein Split, rechnet das Programm ältere Stückzahlen und Kurse um.</p>
     ${R.splitVerdacht.map((s, i) => `<div class="hinweis">${esc(s.name)} am ${dat(s.datum)}: ${eur(s.von)} auf ${eur(s.auf)} (${splitText(s.faktor)}) <button class="mini" data-splitja="${i}">Split übernehmen</button> <button class="mini" data-splitnein="${i}">kein Split</button></div>`).join('')}`);
   // Abgleich
@@ -143,7 +206,7 @@ function renderPruefung() {
   for (const [hsh, d] of dateien) (proOrdner[d.ordner || '(Hauptordner)'] = proOrdner[d.ordner || '(Hauptordner)'] || []).push({ hsh, ...d });
   h += karte('Eingelesene Unterlagen', `<p class="small muted">Ordner: ${esc(B.ordner)} · <button class="link" id="ordnerWahl">ändern</button> · <button class="link" id="allesNeu">alles neu einlesen</button></p>
     ${Object.entries(proOrdner).sort().map(([o, ds]) => `<details><summary><b>${esc(o)}</b> – ${ds.length} Dateien${ds.some((d) => d.art === 'unbekannt' || d.art === 'fehler') ? ' <span class="badge warn">nicht alle erkannt</span>' : ''}</summary>
-      <table><tr><th>Datei</th><th>Bank</th><th>Art</th><th>Status</th><th></th></tr>${ds.sort((a, b) => a.datei.localeCompare(b.datei)).map((d) => `<tr><td>${esc(d.datei)}</td><td>${esc(d.bank)}</td><td>${esc(d.art)}</td><td class="small">${d.ersetztDurch ? 'ersetzt durch Korrektur' : esc((d.hinweise || []).join(' '))}</td><td><button class="mini" data-oeffnen="${esc(d.pfad)}">öffnen</button> ${d.art === 'unbekannt' ? `<button class="mini" data-roh="${esc(d.pfad)}">Text</button>` : ''}</td></tr>`).join('')}</table></details>`).join('')}`);
+      <table><tr><th>Datei</th><th>Bank</th><th>Art</th><th>Status</th><th></th></tr>${ds.sort((a, b) => a.datei.localeCompare(b.datei)).map((d) => `<tr><td>${esc(d.datei)}</td><td>${esc(d.bank)}</td><td>${esc(d.art)}</td><td class="small">${d.ersetztDurch ? 'ersetzt durch Korrektur' : esc((d.hinweise || []).join(' '))}</td><td>${d.pfad ? `<button class="mini" data-oeffnen="${esc(d.pfad)}">öffnen</button>` : ''} ${d.art === 'unbekannt' ? `<button class="mini" data-roh="${esc(d.pfad)}">Text</button>` : ''}</td></tr>`).join('')}</table></details>`).join('')}`);
   return h;
 }
 
@@ -534,6 +597,7 @@ function renderEinst() {
     <p><button data-kursimport="1">Alte Kurse importieren (CSV) …</button> <span class="small muted">Einmalig für die Zeit vor dem kostenlosen EODHD-Jahr, z. B. von onvista (Historische Kurse › Download als CSV, Handelsplatz Xetra). Neue Tageskurse kommen danach weiter über EODHD.</span></p>
     <p class="small muted">Kostenlos anlegen auf eodhd.com (Registrieren › Dashboard › API-Token). Der kostenlose Tarif erlaubt 20 Abrufe am Tag und etwa ein Jahr Kursverlauf. Kurse kommen von der Börse Frankfurt, sonst von Xetra. Bitcoin kommt ohne Schlüssel von Kraken. Gesendet werden nur ISINs bzw. Kürzel, keine Beträge oder Bestände.</p>
     ${Object.keys(syms).length ? `<table class="katliste"><tr><th>ISIN</th><th>Kürzel bei EODHD</th></tr>${Object.entries(syms).map(([i, v]) => `<tr><td>${esc(i)}</td><td><input data-sym="${esc(i)}" value="${esc(v)}"></td></tr>`).join('')}</table><p class="small muted">Kürzel ändern, z. B. EUNL.XETRA statt EUNL.F. Leeren = neu suchen.</p>` : ''}`);
+  h += '<div id="scKarte"></div>';
   h += karte('Hebel-ETFs', `<p><input id="hebel" value="${esc(B.hebel.join(', '))}" style="width:400px"> <span class="small muted">ISINs, die als Hebel-ETF markiert werden</span></p>`);
   h += karte('Daten', `<p>Alle Daten liegen nur auf diesem Rechner. Ins Internet geht das Programm nur für Kurse (siehe oben).</p>
     <p><span id="touchZeile"></span><button id="iphoneExport" class="primary">Für iPhone exportieren …</button> <span id="autoStatus" class="small muted"></span> <span id="sichStatus" class="small muted"></span> <button id="sichAuto">Automatisch sichern …</button> <button id="sichern">Sicherung speichern …</button> <button id="laden">Sicherung laden …</button> <button id="datenordner">Datenordner zeigen</button> <button id="zuruecksetzen">Eingelesene Daten löschen …</button></p>`);
@@ -551,6 +615,7 @@ function render() {
   const scroll = $('main').scrollTop;
   $('main').innerHTML = subnav() + fn();
   $('main').scrollTop = scroll;
+  if ($('scKarte')) call('scalable-status').then((s) => { if (s && s.plattform && $('scKarte')) $('scKarte').innerHTML = scalableKarte(s); }).catch(() => {});
   if ($('touchZeile')) call('sperre-status').then((t) => { if (t && $('touchZeile')) $('touchZeile').innerHTML = (t.verfuegbar ? `<label style="display:block;margin-bottom:8px"><input type="checkbox" id="touchAn" ${t.an ? 'checked' : ''}> Beim Start und nach dem Sperren des Macs mit Touch ID entsperren</label>` : '') + (t.verfuegbar && t.an ? '' : `<p style="margin:0 0 8px">App-Passwort: <b>${t.passwort ? 'aktiv' : 'aus'}</b> <button id="pwSetzen">${t.passwort ? 'Ändern …' : 'Festlegen …'}</button></p>`) + `<p style="margin:0 0 8px">Google Authenticator: <b>${t.totp ? 'aktiv' : 'aus'}</b> <button id="totpSetzen">${t.totp ? 'Abschalten …' : 'Einrichten …'}</button></p>`; }).catch(() => {});
   if ($('autoStatus')) call('auto-export-status').then((a) => { if ($('autoStatus')) $('autoStatus').innerHTML = a ? `Automatisch aktualisiert: ${esc(a.pfad)} · <button class="link" id="autoAus">ausschalten</button>` : ''; }).catch(() => {});
   if ($('sichStatus')) call('auto-sicherung-status').then((a) => { if (a && $('sichStatus')) $('sichStatus').innerHTML = `Sicherung automatisch in ${esc(a.ordner)}${a.zuletzt ? ', zuletzt ' + new Date(a.zuletzt).toLocaleDateString('de-DE') : ''} · <button class="link" id="sichAus">ausschalten</button>`; }).catch(() => {});
@@ -605,6 +670,7 @@ $('main').addEventListener('click', async (e) => {
   if (e.target.id === 'regelNeu') { B.regeln.push({ id: 'r' + Date.now(), muster: '', kategorie: 'Sonstiges' }); geaendert(false); return render(); }
   if (e.target.id === 'regelnStandard') { if (await dialog('<p>Alle Regeln durch die Standardregeln ersetzen?</p>', [['Abbrechen', false], ['Ersetzen', true, true]])) { B.regeln = Kern.REGELN.map((r, i) => ({ id: 'r' + i, ...r })); geaendert(); render(); } return; }
   if (e.target.id === 'katNeu') { B.kategorien.push({ name: 'Neue Kategorie', art: 'ausgabe' }); geaendert(false); return render(); }
+  if (d.sc) return scalableKlick(d.sc);
   if (d.kursimport) return kurseImportieren();
   if (e.target.id === 'kontoNeu') { B.konten.push({ ordner: '', name: '', typ: 'depot', gruppe: '' }); geaendert(false); return render(); }
   if (d.kindweg != null) { B.kinder.splice(+d.kindweg, 1); geaendert(); return render(); }
@@ -734,6 +800,14 @@ $('main').addEventListener('change', (e) => {
     const k = B.kategorien[+d.k];
     if (d.f === 'name' && v !== k.name) { const alt = k.name; B.regeln.forEach((r) => { if (r.kategorie === alt) r.kategorie = v; }); for (const [id, kat] of Object.entries(B.manuell.kategorie)) if (kat === alt) B.manuell.kategorie[id] = v; }
     k[d.f] = v; geaendert(); return;
+  }
+  if (d.scdepot) {
+    // Ein Unterordner gehört zu genau einem Depot; Abgerufenes des bisherigen Ordners wird entfernt
+    const z = { ...((B.einst.scalable || {}).zuordnung || {}) }; const vorher = z[d.scdepot];
+    for (const i of Object.keys(z)) if (z[i] === v) delete z[i];
+    delete z[d.scdepot]; if (v) z[d.scdepot] = v;
+    if (vorher && !Object.values(z).includes(vorher)) Kern.abrufEntfernen(B, vorher);
+    B.einst.scalable = { ...(B.einst.scalable || {}), zuordnung: z }; geaendert(); return render();
   }
   if (d.konto != null) { B.konten[+d.konto][d.f] = v; geaendert(); return; }
   if (d.kindsteuer != null) { B.kinder[+d.kindsteuer].steuerMir = v; geaendert(); return render(); }

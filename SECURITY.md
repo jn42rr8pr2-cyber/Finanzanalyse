@@ -21,6 +21,7 @@ Finanzanalyse verarbeitet sensible Finanzdaten. Sie bleiben auf dem eigenen Rech
 ## Netzwerk
 - Das Programmfenster darf nur lokale Dateien laden (alle anderen Schemata gesperrt), Berechtigungsanfragen werden abgelehnt.
 - Die Kurs-Sitzung prüft jede Anfrage einschließlich Weiterleitungen gegen die Liste. Der EODHD-Schlüssel steht in der URL und kann in Protokollen des Anbieters landen; der Anbieter sieht die abgefragten ISINs. Kursabfragen laufen im Hauptprozess und nur zu `eodhd.com` und `api.kraken.com`. Übertragen werden nur ISINs bzw. Kürzel und der eigene Schlüssel, nie Bestände oder Beträge.
+- Scalable-Abruf (optional): Das Programm startet ohne Shell das im Dialog gewählte offizielle Zusatzprogramm und nutzt nur feste Lesebefehle (Depots, Buchungen, Bestand). Abgerufen wird nur, wenn dessen Anmeldung auf „nur lesen“ steht (`--local-read-only`). Diese Sperre gilt auf diesem Rechner; der Zugang selbst könnte bei Scalable auch handeln. Passwort und Sitzung kennt die Finanzanalyse nicht, angemeldet wird im Browser (nur Adressen unter `scalable.capital`), die Sitzung verwaltet das Zusatzprogramm.
 - Die iPhone-Web-App wird über GitHub Pages ausgeliefert, lädt aber keine Daten nach (CSP `connect-src 'self'`). Die Exportdatei wird nur auf dem Gerät entschlüsselt.
 
 ## Oberfläche
@@ -29,7 +30,7 @@ Finanzanalyse verarbeitet sensible Finanzdaten. Sie bleiben auf dem eigenen Rech
 
 ## Dateien und Links
 - Einlesen, Text anzeigen, Öffnen und Zeigen nur innerhalb des Finanzen-Ordners (Standardordner oder im Dialog gewählt).
-- Links öffnen nur zu den Holdings-Seiten der Anbieter, EODHD und den eigenen Releases.
+- Links öffnen nur zu den Holdings-Seiten der Anbieter, EODHD, Scalable Capital, dem Scalable-Zusatzprogramm und den eigenen Releases.
 
 ## Einlesen
 - Je Datei höchstens 25 MB, PDFs höchstens 60 Seiten. PDF-Leser ohne `eval`.

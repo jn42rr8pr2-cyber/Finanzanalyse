@@ -142,6 +142,29 @@
 
   // Leser-Version: bei Änderungen am Einlesen erhöhen, dann werden alle Unterlagen einmal neu gelesen
   const LESER_VERSION = 6;
+  // Je Unterordner: wann zuletzt etwas importiert wurde und bis zu welchem Tag die Daten reichen
+  function importStand(bestand) {
+    const out = {};
+    for (const [h, d] of Object.entries(bestand.dateien || {})) {
+      if (!d.ordner || ['holdings', 'fehler', 'unbekannt'].includes(d.art)) continue;
+      const o = (out[d.ordner] = out[d.ordner] || { ordner: d.ordner, importiert: null, bis: null, dateien: 0, abruf: null });
+      if (d.abruf) o.abruf = d.importiert; else o.dateien++;
+      if (d.importiert && (!o.importiert || d.importiert > o.importiert)) o.importiert = d.importiert;
+      const bis = d.zeitraum && d.zeitraum.bis;
+      if (bis && (!o.bis || bis > o.bis)) o.bis = bis;
+    }
+    for (const x of [...bestand.trades, ...bestand.bestaende, ...bestand.buchungen]) { const o = out[x.ordner]; if (o && x.datum && (!o.bis || x.datum > o.bis)) o.bis = x.datum; }
+    return Object.values(out).map((o) => { const k = bestand.konten.find((x) => x.ordner === o.ordner) || {}; return { ...o, name: k.name || o.ordner, typ: k.typ || 'depot' }; })
+      .filter((o) => o.typ !== 'aus').sort((a, b) => (a.importiert || '').localeCompare(b.importiert || '') || a.name.localeCompare(b.name));
+  }
+  // Ergebnis des Scalable-Abrufs für uebernehme(): ersetzt den vorigen Abruf desselben Depots vollständig
+  const abrufHash = (ordner) => 'abruf-' + hash('scalable|' + ordner);
+  function abrufEntfernen(bestand, ordner) { const h = abrufHash(ordner); if (bestand.dateien[h]) { entferneDatei(bestand, h); delete bestand.dateien[h]; } }
+  function abrufErgebnis(bestand, ordner, erg, heute = heuteIso()) {
+    const h = abrufHash(ordner); const alt = bestand.dateien[h];
+    if (alt && alt.anzahl && erg.trades.length < alt.anzahl * 0.9) throw new Error(`Scalable: Nur ${erg.trades.length} statt zuletzt ${alt.anzahl} Buchungen erhalten, nichts übernommen.`);
+    return { ...erg, hash: h, ordner, importiert: heute, ersetzen: true };
+  }
   // Letzter Stand des Freistellungsauftrags je Depot im Jahr laut Abrechnungen
   function fsaAusDokumenten(bestand, jahr) {
     const out = {};
@@ -168,7 +191,9 @@
     let best = null; let bestRang = Infinity;
     for (const x of trades) {
       if (x.ordner !== t.ordner || x.isin !== t.isin || x.typ !== t.typ || vergeben.has(x)) continue;
-      const csv = x.quelle !== t.quelle && (x.quelle === 'csv' || t.quelle === 'csv');
+      // Online-Abruf gegen alles andere (auch gegen den CSV-Export) wie eine eigene Art von Unterlage behandeln
+      const abruf = !!x.abruf !== !!t.abruf;
+      const csv = abruf || (x.quelle !== t.quelle && (x.quelle === 'csv' || t.quelle === 'csv'));
       // CSV-Exporte (Scalable) nennen den Betrag ohne Ordergebühr → größere Toleranz, dafür gleiche Stückzahl
       if (Math.abs(Math.abs(x.betrag || 0) - Math.abs(t.betrag || 0)) >= (csv ? 1.5 : 0.011)) continue;
       const lieferung = /lieferung$/.test(t.typ);
@@ -176,7 +201,8 @@
       if (x.ref && t.ref && x.ref !== t.ref) continue; // verschiedene Ordernummern
       // Gleiche Art von Unterlage nennt denselben Tag; Abrechnung und Kontoauszug weichen um die Valuta ab, Depotüberträge je nach Bank
       const tage = Math.abs(tageZwischen(x.datum, t.datum));
-      if (tage > (x.quelle === t.quelle && !lieferung ? 0 : 4)) continue;
+      // Der Abruf nennt den Tag der letzten Statusänderung, über Feiertage kann das mehr als 4 Tage nach dem Kauf sein
+      if (tage > (abruf ? 8 : x.quelle === t.quelle && !lieferung ? 0 : 4)) continue;
       // Der Kontoauszug bucht nie vor dem Handelstag: Treffer in dieser Richtung gehen vor
       const verkehrt = x.quelle !== t.quelle && (x.quelle === 'kontoauszug' ? x.datum < t.datum : t.quelle === 'kontoauszug' && t.datum < x.datum);
       const rang = tage + (verkehrt ? 5 : 0) + (x.quelle === t.quelle && !(x.ref && x.ref === t.ref) ? 10 : 0);
@@ -189,10 +215,11 @@
   function uebernehme(bestand, ergebnisse) {
     const bericht = { neu: [], neuGelesen: [], moeglichDoppelt: [], duplikate: [], ersetzt: [], uebersprungen: [], fehler: [], buchungen: 0, trades: 0, bestaende: 0, naeherungErsetzt: 0 };
     // Mit älterer Leser-Version eingelesene Dateien zuerst entfernen, dann neu aufbauen
-    const erneut = new Set(); const alteTrades = bestand.trades;
+    const erneut = new Set(); const alteTrades = bestand.trades; const zuvor = {};
     for (const e of ergebnisse) {
       const alt = e.hash && bestand.dateien[e.hash];
-      if (!alt || alt.leser === LESER_VERSION || e.art === 'fehler' || e.art === 'unbekannt') continue;
+      if (!alt || (alt.leser === LESER_VERSION && !e.ersetzen) || e.art === 'fehler' || e.art === 'unbekannt') continue;
+      if (!e.ersetzen) zuvor[e.hash] = alt.importiert; // neu ausgewertet ist nicht neu importiert
       erneut.add(e.hash); entferneDatei(bestand, e.hash); delete bestand.dateien[e.hash];
     }
     // Eine ersetzte Datei ist nicht mehr da: Verweis lösen, falls die Korrektur neu gelesen wird
@@ -205,7 +232,7 @@
         if (alt.art === 'fehler' || alt.art === 'unbekannt' || e.art === 'holdings') { entferneDatei(bestand, e.hash); delete bestand.dateien[e.hash]; }
         else { bericht.duplikate.push(e.datei); continue; }
       }
-      const meta = { pfad: e.pfad, ordner: e.ordner, datei: e.datei, mtime: e.mtime, bank: e.bank, art: e.art, konto: e.konto, zeitraum: e.zeitraum || null, korrektur: !!e.korrektur, hinweise: e.hinweise || [], saldoOk: e.saldoOk ?? null, endSaldo: e.endSaldo ?? null, fsa: e.fsa || null, leser: LESER_VERSION, importiert: heuteIso() };
+      const meta = { pfad: e.pfad, ordner: e.ordner, datei: e.datei, mtime: e.mtime, bank: e.bank, art: e.art, konto: e.konto, zeitraum: e.zeitraum || null, korrektur: !!e.korrektur, hinweise: e.hinweise || [], saldoOk: e.saldoOk ?? null, endSaldo: e.endSaldo ?? null, fsa: e.fsa || null, leser: LESER_VERSION, importiert: zuvor[e.hash] || e.importiert || heuteIso(), ...(e.ersetzen ? { abruf: true, anzahl: (e.trades || []).length } : {}) };
       bestand.dateien[e.hash] = meta;
       if (e.art === 'fehler' || e.art === 'unbekannt') { bericht.fehler.push(e.datei); continue; }
       if (e.art === 'info') { bericht.uebersprungen.push(e.datei); continue; }
@@ -263,13 +290,13 @@
           // Kontoauszug + CSV: Betrag (mit Gebühren) vom Kontoauszug, genaue Stückzahl und Sparplan-Kennung aus der CSV
           const csv = t.quelle === 'csv' ? t : gleich; const ka = t.quelle === 'csv' ? gleich : t;
           const stueck = csv.stueck || ka.stueck;
-          Object.assign(gleich, { ...ka, id: gleich.id, datei: gleich.datei, stueck, stueckGenau: true, naeherung: false, sparplan: !!(csv.sparplan || ka.sparplan), kurs: stueck ? Math.abs(ka.betrag || 0) / stueck : ka.kurs, mitCsv: true });
+          Object.assign(gleich, { ...ka, id: gleich.id, datei: gleich.abruf ? t.datei : gleich.datei, abruf: false, stueck, stueckGenau: true, naeherung: false, sparplan: !!(csv.sparplan || ka.sparplan), kurs: stueck ? Math.abs(ka.betrag || 0) / stueck : ka.kurs, mitCsv: true });
           bericht.naeherungErsetzt++;
           continue;
         }
         if (gleich) {
           const rang = (z) => (z.quelle === 'abrechnung' ? 2 : z.quelle === 'csv' ? 1.5 : 1) - (z.naeherung ? 0.5 : 0);
-          if (rang(t) > rang(gleich)) { Object.assign(gleich, t, { id: gleich.id }); bericht.naeherungErsetzt++; }
+          if (rang(t) > rang(gleich) || (gleich.abruf && !t.abruf && rang(t) === rang(gleich))) { Object.assign(gleich, t, { id: gleich.id, abruf: !!t.abruf }); bericht.naeherungErsetzt++; }
           continue;
         }
         bestand.trades.push(t); vergeben.add(t); bericht.trades++;
@@ -1110,5 +1137,5 @@
     };
   }
 
-  return { VERGLEICHE, kurseAusCsv, importiereKurse, istAvd, mitSplits, splitVerdacht, uebertraege, neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION, kontostaende, fsaAusDokumenten };
+  return { importStand, abrufErgebnis, abrufEntfernen, heuteIso, VERGLEICHE, kurseAusCsv, importiereKurse, istAvd, mitSplits, splitVerdacht, uebertraege, neuerBestand, uebernehme, entferneDatei, berechne, fifo, summiere, izf, verlauf, monatsrenditen, kurse, kursreihe, kursAm, passt, kategorisiere, budget, abgleich, gleicheNaeherungenAn, luecken, hash, r2, quartal, KATEGORIEN, REGELN, KONTEN, KINDER, HEBEL, voreinstellungen, kursAuftraege, uebernehmeKurse, risiko, dividendenKalender, dividendenAuftraege, lookThrough, holdingsFuer, verkaufSimulieren, stueckFuerNetto, bekannteDateien, LESER_VERSION, kontostaende, fsaAusDokumenten };
 });

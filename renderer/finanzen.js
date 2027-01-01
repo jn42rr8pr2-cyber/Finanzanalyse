@@ -48,6 +48,9 @@ function renderUebersicht() {
   const cash = konten.reduce((s, x) => s + x.saldo, 0);
   const pos = positionenListe();
   const depotwert = R.gesamt.wert;
+  // Ältester Import der Ordner, die zu einem Depot zusammengefasst sind
+  const stand = Kern.importStand(B);
+  const imp = (g) => { const d = stand.filter((o) => { const x = B.konten.find((y) => y.ordner === o.ordner) || {}; return (x.gruppe || o.ordner) === g; }).map((o) => o.importiert).filter(Boolean).sort()[0]; return d ? ` <span class="small muted">Import ${dat(d)}</span>` : ''; };
   const gesamt = depotwert + cash;
   const ertragGesamt = k.gesamtertrag;
   // Aufteilung nach Assetklassen
@@ -86,7 +89,7 @@ function renderUebersicht() {
         <tr><th>Flop</th><th></th><th></th><th></th></tr>${flop.map(zeileTf).join('') || '<tr><td class="muted" colspan="4">–</td></tr>'}</table>`; })()}`)}
     ${karte('Portfolios &amp; Konten', `<table>
       <tr class="sum"><td>Depots</td><td class="num">${eur(depotwert, true)}</td></tr>
-      ${Object.entries(R.depotSummen).sort((a, b) => b[1].wert - a[1].wert).map(([n, s]) => `<tr><td class="einr">${esc(n)}</td><td class="num">${eur(s.wert, true)}</td></tr>`).join('')}
+      ${Object.entries(R.depotSummen).sort((a, b) => b[1].wert - a[1].wert).map(([n, s]) => `<tr><td class="einr">${esc(n)}${imp(n)}</td><td class="num">${eur(s.wert, true)}</td></tr>`).join('')}
       <tr class="sum"><td>Konten</td><td class="num">${eur(cash, true)}</td></tr>
       ${konten.map((x) => `<tr><td class="einr">${esc(x.name)} <span class="small muted">Stand ${dat(x.datum)}</span></td><td class="num">${eur(x.saldo, true)}</td></tr>`).join('') || '<tr><td class="einr muted" colspan="2">Kontostände kommen aus den Kontoauszügen.</td></tr>'}
       ${R.kinder.length ? `<tr><td class="muted small" colspan="2">Kinder-Depots (${eur(R.kinder.reduce((s, x) => s + x.wert, 0), true)}) zählen nicht zum Vermögen.</td></tr>` : ''}</table>`)}</div>`;
