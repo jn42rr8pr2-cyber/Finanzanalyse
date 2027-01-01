@@ -467,9 +467,13 @@ function scalableCsv(text) {
   const kopf = zeilen.shift().split(';').map((x) => x.trim());
   const ix = {};
   for (const [k, re] of Object.entries(SC_SPALTEN)) ix[k] = kopf.findIndex((h) => re.test(h));
-  const trades = []; const hinweise = [];
   const zeilenObj = zeilen.map((z) => { const f = z.split(';'); const g = (k) => (ix[k] >= 0 ? (f[ix[k]] || '').trim() : ''); return { datum: g('datum').slice(0, 10), typ: g('typ'), status: g('status'), name: g('name'), betrag: zahl(g('betrag')), stueck: zahl(g('stueck')), isin: g('isin'), untertyp: g('untertyp'), seite: g('seite') }; })
     .filter((r) => /SETTLED/i.test(r.status));
+  return scalableZeilen(zeilenObj);
+}
+// Gemeinsam für CSV-Export und Online-Abruf
+function scalableZeilen(zeilenObj) {
+  const trades = []; const hinweise = [];
   // Überträge zwischen eigenen Depots (Wechsel Baader → Scalable Bank): Ein- und Auslieferung gleicher Stückzahl
   const uebertraege = zeilenObj.filter((r) => /TRANSFER_(IN|OUT)/.test(r.untertyp) && r.isin);
   for (const r of zeilenObj) {
@@ -490,6 +494,45 @@ function scalableCsv(text) {
     }
   }
   return { trades, hinweise };
+}
+
+// Online-Abruf über die Scalable CLI: gleiche Buchungsarten wie im CSV-Export, dazu Ausschüttungen und der heutige Bestand
+function scalableAbruf({ buchungen, bestand, krypto = 0 }, heute) {
+  const num = (x) => (x == null || x === '' || !Number.isFinite(Number(x)) ? null : Number(x));
+  // Zeitpunkte kommen in UTC, gebucht wird nach deutschem Kalendertag
+  const tag = (s) => { const d = new Date(s || NaN); return isNaN(d) ? null : new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d); };
+  const gilt = buchungen.filter((b) => /^(SETTLED|FILLED)$/.test(b.status || '') && !b.is_cancellation && tag(b.last_event_datetime));
+  const namen = {};
+  for (const h of bestand) if (h.isin && h.name) namen[h.isin] = h.name;
+  for (const b of gilt) if (b.isin && b.description && !namen[b.isin]) namen[b.isin] = b.description;
+  const fremd = new Set(); let unbekannt = 0;
+  const zeilen = []; const ertraege = [];
+  for (const b of gilt) {
+    if (b.unknown_summary_type) { unbekannt++; continue; }
+    const betrag = num(b.amount);
+    if (b.currency && b.currency !== 'EUR') { fremd.add(b.currency); continue; }
+    const datum = tag(b.last_event_datetime);
+    if (b.cash_transaction_type) {
+      if (/DISTRIBUTION/.test(b.cash_transaction_type) && b.related_isin && betrag) ertraege.push(trade({ datum, typ: 'dividende', isin: b.related_isin, name: namen[b.related_isin] || b.description, betrag, quelle: 'csv' }));
+      continue;
+    }
+    const stueck = num(b.quantity) ?? num(b.eltif_quantity);
+    // Vorzeichen selbst setzen: Kauf kostet, Verkauf bringt Geld
+    const seite = b.side || '';
+    zeilen.push({ datum, typ: b.type || '', status: b.status, name: namen[b.isin] || b.description || '', betrag: seite === 'BUY' ? -Math.abs(betrag || 0) : Math.abs(betrag || 0), stueck: stueck == null ? null : Math.abs(stueck), isin: b.isin || '', untertyp: b.security_transaction_type || b.non_trade_security_transaction_type || '', seite });
+  }
+  const r = scalableZeilen(zeilen);
+  const positionen = bestand.filter((h) => h.isin && num(h.quantity) > 0).map((h) => {
+    const stueck = num(h.quantity); const wert = h.valuation_currency === 'EUR' ? num(h.valuation) : null;
+    return { isin: h.isin, name: h.name || h.isin, stueck, kurs: wert ? wert / stueck : null, wert, datum: heute };
+  });
+  const hinweise = [...r.hinweise];
+  if (krypto) hinweise.push('Krypto-Buchungen bei Scalable werden nicht übernommen.');
+  if (fremd.size) hinweise.push(`Buchungen in ${[...fremd].join(', ')} werden nicht übernommen.`);
+  if (unbekannt) hinweise.push(`${unbekannt} Buchungen unbekannter Art übersprungen.`);
+  const trades = [...r.trades, ...ertraege].map((t) => ({ ...t, abruf: true }));
+  if (!trades.length && positionen.length) throw new Error('Scalable: Bestand ohne Buchungen erhalten, nichts übernommen.');
+  return { datei: 'Scalable-Abruf', bank: 'Scalable Capital', art: 'wertpapier', konto: '', korrektur: false, buchungen: [], trades, positionen, hinweise };
 }
 
 // ======================================================================
@@ -581,4 +624,4 @@ function analysiereCsv(text, dateiname = '') {
   return { datei: dateiname, bank: 'Unbekannt', art: 'unbekannt', buchungen: [], trades: [], positionen: [], hinweise: ['CSV-Format nicht erkannt.'] };
 }
 
-module.exports = { analysiere, analysiereCsv, zahl, zahlEn, datumAmAnfang, betraegeAmEnde, isinGueltig, isins, parseKonto, csvZeilen };
+module.exports = { analysiere, analysiereCsv, scalableAbruf, zahl, zahlEn, datumAmAnfang, betraegeAmEnde, isinGueltig, isins, parseKonto, csvZeilen };

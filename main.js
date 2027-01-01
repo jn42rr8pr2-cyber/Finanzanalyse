@@ -294,6 +294,37 @@ handle('asset-suche', async (q, key) => {
   return sucheWertpapier((url, o) => { if (!ERLAUBT.test(url)) throw new Error('Adresse nicht erlaubt'); return ses.fetch(url, o); }, key, q);
 });
 
+// ---------- Scalable Capital (offizielles Zusatzprogramm, nur lesen) ----------
+const SC = require('./src/scalable');
+const scDatei = () => path.join(app.getPath('userData'), 'scalable.json');
+const scGemerkt = () => { try { return JSON.parse(fs.readFileSync(scDatei(), 'utf8')).programm || null; } catch { return null; } };
+const scProgramm = () => { const p = SC.finde(scGemerkt()); if (!p) throw new Error('Scalable: Das Zusatzprogramm wurde nicht gefunden.'); return p; };
+const scRuf = () => { const p = scProgramm(); return (args) => SC.rufe(p, args); };
+const fortschritt = (text) => { if (win && !win.isDestroyed()) win.webContents.send('fortschritt', { text }); };
+let scAnmeldung = null;
+handle('scalable-status', async () => ({ programm: SC.finde(scGemerkt()), plattform: process.platform }));
+// Nur ein Programm, das du selbst im Dialog auswählst und das wie das Zusatzprogramm heißt
+handle('scalable-programm', async () => {
+  const r = await dialog.showOpenDialog(win, { title: process.platform === 'win32' ? 'scalable-cli.exe auswählen' : 'Programm „sc“ auswählen', properties: ['openFile', 'treatPackageAsDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  if (!SC.nameOk(r.filePaths[0])) throw new Error(process.platform === 'win32' ? 'Bitte die Datei scalable-cli.exe auswählen.' : 'Bitte das Programm „sc“ auswählen.');
+  fs.writeFileSync(scDatei(), JSON.stringify({ programm: r.filePaths[0] }), { mode: 0o600 });
+  return r.filePaths[0];
+});
+handle('scalable-anmelden', async () => {
+  if (scAnmeldung) scAnmeldung.abbrechen();
+  const a = SC.anmelden(scProgramm(), { oeffne: (url) => shell.openExternal(url), melde: (code) => { if (win && !win.isDestroyed()) win.webContents.send('fortschritt', { text: '', scalableCode: code }); } });
+  scAnmeldung = a;
+  try { return await a.fertig; } finally { if (scAnmeldung === a) scAnmeldung = null; }
+});
+handle('scalable-abbrechen', async () => { if (scAnmeldung) scAnmeldung.abbrechen(); return true; });
+handle('scalable-depots', async () => SC.depots(scRuf()));
+handle('scalable-abrufen', async (id, heute) => {
+  const daten = await SC.depotDaten(scRuf(), id, (n) => fortschritt(`Scalable: ${n} Buchungen …`));
+  return require('./src/parser').scalableAbruf(daten, /^\d{4}-\d{2}-\d{2}$/.test(heute) ? heute : new Date().toISOString().slice(0, 10));
+});
+app.on('before-quit', () => { if (scAnmeldung) scAnmeldung.abbrechen(); });
+
 // ---------- Import aus dem Finanzen-Ordner ----------
 const { analysiereCsv } = require('./src/parser');
 
@@ -374,7 +405,7 @@ handle('rohtext', async (f) => {
 // Nur Bank-Unterlagen öffnen (shell.openPath würde auch Programme starten)
 handle('datei-oeffnen', async (f) => { if (imOrdner(f) && /\.(pdf|csv|xlsx?)$/i.test(f) && fs.existsSync(f)) await shell.openPath(f); return true; });
 // Nur bekannte Seiten (Holdings-Downloads der Anbieter, Kursdienst, Releases)
-const LINKS_OK = /^https:\/\/(www\.ishares\.com|www\.vanguard\.co\.uk|www\.lgim\.com|www\.amundietf\.de|eodhd\.com|github\.com\/jn42rr8pr2-cyber\/)/i;
+const LINKS_OK = /^https:\/\/(www\.ishares\.com|www\.vanguard\.co\.uk|www\.lgim\.com|www\.amundietf\.de|eodhd\.com|de\.scalable\.capital(?:\/|$)|github\.com\/jn42rr8pr2-cyber\/|github\.com\/ScalableCapital\/scalable-cli(?:\/|$))/i;
 handle('link-oeffnen', async (u) => { if (typeof u === 'string' && LINKS_OK.test(u)) await shell.openExternal(u); return true; });
 handle('datei-zeigen', async (f) => { if (imOrdner(f) && fs.existsSync(f)) shell.showItemInFolder(f); return true; });
 
